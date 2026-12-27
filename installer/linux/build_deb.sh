@@ -6,7 +6,7 @@ set -eu
 BUILD_DIR="${1:-/tmp/build}"
 SOURCE_DIR="${2:-/src}"
 OUT_DIR="${3:-${SOURCE_DIR}/dist}"
-VERSION="${4:-0.992.2~beta}"
+VERSION="${4:-0.993~beta}"
 ARCH="${5:-amd64}"
 
 # Build the package tree under a POSIX temp dir: dpkg-deb inspects directory
@@ -27,6 +27,8 @@ strip --strip-unneeded "${PKG}/usr/bin/swaply-tray" 2>/dev/null || true
 
 install -m 0644 "${SOURCE_DIR}/assets/dict/en.txt" "${PKG}/usr/share/swaply/dict/en.txt"
 install -m 0644 "${SOURCE_DIR}/assets/dict/ru.txt" "${PKG}/usr/share/swaply/dict/ru.txt"
+install -m 0644 "${SOURCE_DIR}/assets/dict/triggers-en.txt" "${PKG}/usr/share/swaply/dict/triggers-en.txt"
+install -m 0644 "${SOURCE_DIR}/assets/dict/triggers-ru.txt" "${PKG}/usr/share/swaply/dict/triggers-ru.txt"
 install -m 0644 "${SOURCE_DIR}/assets/dict/ATTRIBUTION.txt" "${PKG}/usr/share/swaply/dict/ATTRIBUTION.txt"
 install -m 0644 "${SOURCE_DIR}/assets/default_config.json" "${PKG}/usr/share/swaply/default_config.json"
 install -m 0644 "${SOURCE_DIR}/assets/icon.png" "${PKG}/usr/share/swaply/icon.png"

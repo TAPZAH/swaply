@@ -1,7 +1,11 @@
+#include "app_profiles.h"
 #include "hotkey.h"
+#include "json.h"
 #include "layout_detector.h"
+#include "rules.h"
 #include "text_tracker.h"
 #include "translator.h"
+#include "triggers.h"
 
 #include <iostream>
 #include <iterator>
@@ -61,6 +65,12 @@ int main() {
     expect(key_ru_P.has_value() && key_ru_P->vk == 'G' && key_ru_P->shift, "key_from_char_ru_P");
     const auto key_en_g = Translator::key_from_char(L'g', Translator::Layout::En);
     expect(key_en_g.has_value() && key_en_g->vk == 'G' && !key_en_g->shift, "key_from_char_en_g");
+    const auto key_ru_p_caps = Translator::key_from_char(L'п', Translator::Layout::Ru, true);
+    expect(key_ru_p_caps.has_value() && key_ru_p_caps->vk == 'G' && key_ru_p_caps->shift,
+           "key_from_char_ru_p_caps_on");
+    const auto key_ru_upper_p_caps = Translator::key_from_char(L'П', Translator::Layout::Ru, true);
+    expect(key_ru_upper_p_caps.has_value() && key_ru_upper_p_caps->vk == 'G' && !key_ru_upper_p_caps->shift,
+           "key_from_char_ru_upper_p_caps_on");
 
     expect(LayoutDetector::should_switch(L"ghbdtn", L"привет", Translator::Layout::En), "auto_ru_word");
     expect(LayoutDetector::should_switch(L"руддщ", L"hello", Translator::Layout::Ru), "auto_en_word");
@@ -143,10 +153,11 @@ int main() {
     TextTracker auto_tracker(auto_config);
     expect(auto_tracker.on_key(key_event('C', en)) == TextTracker::Action::DiscardUndo, "early_c_waits");
     expect(auto_tracker.on_key(key_event('L', en)) == TextTracker::Action::DiscardUndo, "early_cl_waits");
-    // "clt"/"сде" must NOT convert early (сде is only a prefix), it waits for space.
-    expect(auto_tracker.on_key(key_event('T', en)) == TextTracker::Action::DiscardUndo, "early_clt_no_early");
+    // "clt"/"сде" now fires early through the curated trigger prefix.
+    expect(auto_tracker.on_key(key_event('T', en)) == TextTracker::Action::AutoConvert, "early_clt_trigger");
     expect_eq(auto_tracker.current_word(), L"clt", "early_clt_word_kept");
     expect_eq(auto_tracker.converted_word(), L"сде", "early_clt_converted");
+    expect(auto_tracker.plan_auto(true).switch_layout, "early_clt_plan");
 
     TextTracker keep_tracker(auto_config);
     expect(keep_tracker.on_key(key_event('H', en)) == TextTracker::Action::DiscardUndo, "keep_en_h");
@@ -462,6 +473,259 @@ int main() {
            "term_cat_known_ru");
     expect(!LayoutDetector::should_switch(L"ап", Translator::convert(L"ап"), Translator::Layout::Ru),
            "term_ap_known_ru");
+
+    // --- JSON helper --------------------------------------------------------
+    {
+        JsonValue root;
+        std::string error;
+        expect(
+            JsonValue::parse(
+                "{\"name\":\"\\u041f\\u0440\\u0438\\u0432\\u0435\\u0442\", \"items\":[{\"n\":-2,\"ok\":true}]}",
+                root,
+                error),
+            "json_parse_nested");
+        const JsonValue* items = root.find("items");
+        expect(items != nullptr && items->is_array() && items->as_array().size() == 1, "json_parse_array");
+        if (items != nullptr && !items->as_array().empty()) {
+            const JsonValue* number = items->as_array()[0].find("n");
+            expect(number != nullptr && number->as_int() == -2, "json_negative_int");
+            const JsonValue* flag = items->as_array()[0].find("ok");
+            expect(flag != nullptr && flag->as_bool(), "json_bool");
+        }
+        std::string stringified = JsonValue::stringify(root, 0);
+        JsonValue roundtrip;
+        expect(JsonValue::parse(stringified, roundtrip, error), "json_roundtrip");
+        expect(roundtrip.find("name") != nullptr && roundtrip.find("name")->as_string() == "\xD0\x9F\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82", "json_unicode_escape");
+        expect(!JsonValue::parse("{\"a\": }", roundtrip, error) && !error.empty(), "json_error");
+    }
+
+    // --- Rule engine --------------------------------------------------------
+    {
+        std::vector<Rule> parsed;
+        std::wstring error;
+        expect(
+            RuleEngine::parse_text(
+                L"# comment\n100 keep exact cs token MyBrand\n50 convert prefix ci token zzzq\n",
+                parsed,
+                error),
+            "rules_parse");
+        expect(parsed.size() == 2 && parsed[0].priority == 100 && parsed[0].case_sensitive, "rules_fields");
+        std::vector<Rule> bad_rules;
+        expect(!RuleEngine::parse_text(L"10 keep wrong ci token x", bad_rules, error), "rules_bad_match");
+        expect(!RuleEngine::parse_text(L"x keep exact ci token x", bad_rules, error), "rules_bad_priority");
+
+        std::vector<Rule> good;
+        expect(RuleEngine::parse_text(RuleEngine::format_text(parsed), good, error) && good.size() == 2, "rules_roundtrip");
+        expect(!good.empty() && good[0].pattern == "MyBrand" && good[0].action == RuleAction::Keep, "rules_roundtrip_pattern");
+
+        RuleEngine::set_rules(parsed);
+        expect(RuleEngine::evaluate(L"MyBrand", L"ЬнИкфтв") == RuleDecision::Keep, "rule_keep_case");
+        expect(RuleEngine::evaluate(L"mybrand", L"ьнИкфтв") == RuleDecision::NoOpinion, "rule_case_sensitive");
+        expect(RuleEngine::evaluate(L"zzzqANY", L"яяяйФТН") == RuleDecision::Convert, "rule_convert_prefix");
+
+        // Explicit convert overrides dictionary heuristics, keep blocks conversion.
+        expect(LayoutDetector::should_switch(L"zzzq", L"яяяй", Translator::Layout::En), "rule_convert_override");
+        // A convert rule describes typed input and must not switch converted text back.
+        std::vector<Rule> typed_only_rule;
+        expect(RuleEngine::parse_text(L"100 convert prefix ci token zzzz\n", typed_only_rule, error), "rule_typed_only_parse");
+        RuleEngine::set_rules(typed_only_rule);
+        expect(RuleEngine::evaluate(L"zzzz", L"яяяя") == RuleDecision::Convert, "rule_convert_matches_typed");
+        expect(RuleEngine::evaluate(L"яяяя", L"zzzz") == RuleDecision::NoOpinion, "rule_convert_ignores_converted");
+        std::vector<Rule> keep_rule;
+        expect(RuleEngine::parse_text(L"200 keep exact ci token ghbdtn\n", keep_rule, error), "rule_keep_parse");
+        RuleEngine::set_rules(keep_rule);
+        expect(!LayoutDetector::should_switch(L"ghbdtn", L"привет", Translator::Layout::En), "rule_keep_blocks");
+        // Higher priority convert beats lower-priority keep.
+        std::vector<Rule> priority_rules;
+        expect(
+            RuleEngine::parse_text(
+                L"300 convert exact ci token ghbdtn\n200 keep exact ci token ghbdtn\n",
+                priority_rules,
+                error),
+            "rule_priority_parse");
+        RuleEngine::set_rules(priority_rules);
+        expect(LayoutDetector::should_switch(L"ghbdtn", L"привет", Translator::Layout::En), "rule_priority_wins");
+        // Hyphen scope.
+        std::vector<Rule> hyphen_rules;
+        expect(
+            RuleEngine::parse_text(L"100 keep exact ci parts brand\n", hyphen_rules, error),
+            "rule_parts_parse");
+        RuleEngine::set_rules(hyphen_rules);
+        expect(RuleEngine::evaluate(L"my-brand", L"ьн-икфтв") == RuleDecision::Keep, "rule_parts_match");
+        RuleEngine::clear();
+    }
+
+    // --- Curated triggers ---------------------------------------------------
+    {
+        expect(Triggers::size(Translator::Layout::En) >= 1000, "triggers_en_loaded");
+        expect(Triggers::size(Translator::Layout::Ru) >= 1000, "triggers_ru_loaded");
+        expect(Triggers::has(L"ckj", Translator::Layout::En), "trigger_ckj_present");
+        expect(LayoutDetector::should_switch_early(L"ckj", L"сло", Translator::Layout::En), "trigger_ckj_early");
+        expect(!LayoutDetector::should_switch_early(L"hel", L"руд", Translator::Layout::En), "trigger_source_prefix_guard");
+        AppConfig trigger_config{};
+        trigger_config.ignore_password_fields = false;
+        TextTracker trigger_tracker(trigger_config);
+        TextTracker::Action action = TextTracker::Action::None;
+        for (const UINT vk : {'C', 'K', 'J'}) {
+            action = trigger_tracker.on_key(key_event(vk, en));
+        }
+        expect(action == TextTracker::Action::AutoConvert, "trigger_tracker_early");
+        expect(trigger_tracker.plan_auto(true).switch_layout, "trigger_plan_layout");
+        // A keep rule suppresses an otherwise valid early trigger.
+        std::vector<Rule> trigger_keep;
+        std::wstring trigger_error;
+        expect(RuleEngine::parse_text(L"500 keep prefix ci token ck\n", trigger_keep, trigger_error), "trigger_keep_parse");
+        RuleEngine::set_rules(trigger_keep);
+        expect(!LayoutDetector::should_switch_early(L"ckj", L"сло", Translator::Layout::En), "trigger_rule_keep");
+        RuleEngine::clear();
+    }
+
+    // --- Case corrections and ALL CAPS -------------------------------------
+    {
+        LayoutDetector::set_behavior_options(LayoutDetector::BehaviorOptions{});
+        const std::wstring two_upper_converted = Translator::convert(L"ПРивет");
+        const auto two = LayoutDetector::decide(
+            L"ПРивет", two_upper_converted, Translator::Layout::Ru, 3, true, false, false);
+        expect(!two.switch_layout && two.rewrite_case, "case_two_upper_rewrites");
+        expect(two.correction == LayoutDetector::CaseCorrection::TwoUpperLetters, "case_two_upper_kind");
+        expect_eq(two.output, L"Привет", "case_two_upper_output");
+
+        const auto inverted = LayoutDetector::decide(
+            L"пРИВЕТ", Translator::convert(L"пРИВЕТ"), Translator::Layout::Ru, 3, true, true, false);
+        expect(!inverted.switch_layout && inverted.rewrite_case, "case_inverted_rewrites");
+        expect(inverted.correction == LayoutDetector::CaseCorrection::InvertedCase, "case_inverted_kind");
+        expect_eq(inverted.output, L"привет", "case_inverted_output");
+        const auto not_caps = LayoutDetector::decide(
+            L"пРИВЕТ", Translator::convert(L"пРИВЕТ"), Translator::Layout::Ru, 3, true, false, false);
+        expect(!not_caps.rewrite_case && not_caps.correction == LayoutDetector::CaseCorrection::None,
+               "case_inverted_requires_caps");
+
+        expect(!LayoutDetector::should_switch(L"GHBDTN", L"ПРИВЕТ", Translator::Layout::En),
+               "caps_all_caps_kept");
+        expect(LayoutDetector::should_switch(L"Ghbdtn", L"Привет", Translator::Layout::En),
+               "caps_title_switches");
+        expect(LayoutDetector::should_switch(L"Passw0rd!", L"Зфыыц0кв!", Translator::Layout::En) == false,
+               "secret_token_auto_blocked");
+        LayoutDetector::BehaviorOptions no_secret = LayoutDetector::BehaviorOptions{};
+        no_secret.ignore_password_like_tokens = false;
+        LayoutDetector::set_behavior_options(no_secret);
+        expect(LayoutDetector::should_switch(L"Ghbdtn1!", L"Привет1!", Translator::Layout::En),
+               "without_heuristic_switch");
+        LayoutDetector::set_behavior_options(LayoutDetector::BehaviorOptions{});
+        // Explicit rule convert overrides the ALL CAPS guard.
+        std::vector<Rule> caps_rule;
+        std::wstring caps_error;
+        expect(RuleEngine::parse_text(L"100 convert exact cs token GHBDTN\n", caps_rule, caps_error), "caps_rule_parse");
+        RuleEngine::set_rules(caps_rule);
+        expect(LayoutDetector::should_switch(L"GHBDTN", L"ПРИВЕТ", Translator::Layout::En), "caps_rule_override");
+        RuleEngine::clear();
+    }
+
+    // --- TextTracker case and trigger integration --------------------------
+    {
+        AppConfig case_config{};
+        case_config.ignore_password_fields = false;
+
+        TextTracker two_tracker(case_config);
+        const UINT two_keys[] = {'G', 'H', 'B', 'D', 'T', 'N'};
+        TextTracker::Action last = TextTracker::Action::None;
+        for (std::size_t i = 0; i < std::size(two_keys); ++i) {
+            auto ev = key_event(two_keys[i], ru);
+            ev.shift = i < 2;
+            last = two_tracker.on_key(ev);
+        }
+        expect_eq(two_tracker.current_word(), L"ПРивет", "tracker_two_typed");
+        expect(two_tracker.on_key(key_event(VK_SPACE, ru)) == TextTracker::Action::AutoConvert, "tracker_two_auto");
+        const auto two_plan = two_tracker.plan_auto(false);
+        expect(two_plan.rewrite_case && !two_plan.switch_layout && two_plan.output == L"Привет", "tracker_two_plan");
+
+        TextTracker inverted_tracker(case_config);
+        const UINT inv_keys[] = {'G', 'H', 'B', 'D', 'T', 'N'};
+        last = TextTracker::Action::None;
+        for (const UINT vk : inv_keys) {
+            auto ev = key_event(vk, ru);
+            ev.caps = true;
+            ev.shift = vk == 'G';
+            last = inverted_tracker.on_key(ev);
+        }
+        expect_eq(inverted_tracker.current_word(), L"пРИВЕТ", "tracker_inverted_typed");
+        auto space = key_event(VK_SPACE, ru);
+        space.caps = true;
+        expect(inverted_tracker.on_key(space) == TextTracker::Action::AutoConvert, "tracker_inverted_auto");
+        const auto inv_plan = inverted_tracker.plan_auto(false);
+        expect(inv_plan.rewrite_case && inv_plan.output == L"привет", "tracker_inverted_plan");
+
+        TextTracker caps_tracker(case_config);
+        for (const UINT vk : two_keys) {
+            auto ev = key_event(vk, en);
+            ev.shift = true;
+            static_cast<void>(caps_tracker.on_key(ev));
+        }
+        expect_eq(caps_tracker.current_word(), L"GHBDTN", "tracker_caps_typed");
+        expect(caps_tracker.on_key(key_event(VK_SPACE, en)) == TextTracker::Action::DiscardUndo, "tracker_caps_no_auto");
+        expect(!caps_tracker.plan_auto(false).switch_layout, "tracker_caps_plan_keep");
+    }
+
+    // --- Application profiles and exclusions -------------------------------
+    {
+        expect(AppProfiles::matches_process(L"game.exe", L"GAME.EXE"), "profile_process_ci");
+        expect(AppProfiles::matches_process(L"game*.exe", L"game-launcher.exe"), "profile_process_wildcard");
+        expect(!AppProfiles::matches_process(L"game.exe", L"game.exe.bak"), "profile_process_exact");
+        expect(AppProfiles::matches_title(L"KeePass", L"KeePassXC - База.kdbx"), "profile_title_substring");
+        expect(AppProfiles::matches_folder(L"C:\\Games", L"c:/games/Sub/game.exe"), "profile_folder_prefix");
+        expect(!AppProfiles::matches_folder(L"C:\\Games", L"C:\\Games2\\game.exe"), "profile_folder_boundary");
+
+        AppConfig config{};
+        config.auto_switch = true;
+        config.excluded_processes = {"game.exe"};
+        config.excluded_folders = {"C:\\Secret"};
+        WindowInfo game;
+        game.process_name = L"GAME.EXE";
+        game.process_path = L"C:\\Games\\game.exe";
+        game.title = L"Game";
+        const AppPolicy excluded = AppProfiles::resolve(config, game);
+        expect(excluded.excluded && !excluded.auto_switch && !excluded.manual_hotkeys && excluded.full_unhook,
+               "profile_exclusion_policy");
+
+        WindowInfo secret;
+        secret.process_name = L"client.exe";
+        secret.process_path = L"c:\\secret\\bin\\client.exe";
+        expect(AppProfiles::resolve(config, secret).excluded, "profile_folder_exclusion");
+
+        AppConfig profiled{};
+        profiled.selection_mode = SelectionMode::Auto;
+        profiled.clipboard_timeout_ms = 400;
+        profiled.clipboard_restore_delay_ms = 70;
+        AppProfile p1;
+        p1.name = "Terminal";
+        p1.processes = {"terminal.exe"};
+        p1.titles = {"terminal"};
+        p1.auto_switch = false;
+        p1.manual_hotkeys = true;
+        p1.selection_mode = SelectionMode::Clipboard;
+        p1.selection_mode_inherit = false;
+        p1.clipboard_timeout_ms = 900;
+        p1.clipboard_restore_delay_ms = 120;
+        AppProfile p2;
+        p2.name = "Fallback";
+        p2.processes = {"terminal.exe"};
+        p2.auto_switch = true;
+        p2.selection_mode = SelectionMode::Uia;
+        p2.selection_mode_inherit = false;
+        profiled.app_profiles = {p1, p2};
+        WindowInfo term;
+        term.process_name = L"terminal.exe";
+        term.title = L"My Terminal - tab";
+        term.process_path = L"C:\\Apps\\terminal.exe";
+        const AppPolicy p = AppProfiles::resolve(profiled, term);
+        expect(!p.auto_switch && p.manual_hotkeys, "profile_auto_off_hotkeys_on");
+        expect(p.selection_mode == SelectionMode::Clipboard && p.clipboard_timeout_ms == 900 &&
+                   p.clipboard_restore_delay_ms == 120, "profile_selection_override");
+        term.title = L"Editor";
+        const AppPolicy fallback = AppProfiles::resolve(profiled, term);
+        expect(fallback.auto_switch && fallback.selection_mode == SelectionMode::Uia &&
+                   fallback.clipboard_timeout_ms == 400, "profile_first_match_and_inherit");
+    }
 
     if (g_failed != 0) {
         std::cerr << g_failed << " test(s) failed\n";

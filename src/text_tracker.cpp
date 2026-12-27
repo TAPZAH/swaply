@@ -74,13 +74,14 @@ TextTracker::Action TextTracker::on_key(const HookManager::KeyEvent& event) {
     if (!glyphs_.empty() && event.target_window != target_window_) {
         clear();
     }
+    auto_switch_allowed_ = event.auto_switch_allowed;
 
     if (config_ != nullptr && !config_->enabled) {
         return Action::None;
     }
 
     const UINT vk = event.info.vkCode;
-    if (config_ != nullptr) {
+    if (config_ != nullptr && event.hotkeys_allowed) {
         const auto matches = [&](const Hotkey& key) {
             return key.matches(vk, event.ctrl, event.alt, event.shift, event.win);
         };
@@ -107,7 +108,7 @@ TextTracker::Action TextTracker::on_key(const HookManager::KeyEvent& event) {
         }
     }
 
-    if (config_ != nullptr && FocusGuard::should_ignore(*config_)) {
+    if (config_ != nullptr && FocusGuard::should_ignore(*config_, event.target_window)) {
         clear();
         return Action::None;
     }
@@ -134,12 +135,9 @@ TextTracker::Action TextTracker::on_key(const HookManager::KeyEvent& event) {
     }
 
     if (is_word_break(vk)) {
-        if (is_auto_trigger(vk) && !glyphs_.empty() && (config_ == nullptr || config_->auto_switch)) {
-            const std::wstring typed = current_word();
-            const std::wstring converted = converted_word();
-            const std::size_t min_length =
-                config_ != nullptr ? config_->min_word_length : LayoutDetector::min_word_length;
-            if (LayoutDetector::should_switch(typed, converted, source_layout(), min_length)) {
+        if (is_auto_trigger(vk) && !glyphs_.empty() && auto_actions_enabled()) {
+            const LayoutDetector::WordDecision decision = plan_auto(false);
+            if (decision.switch_layout || decision.rewrite_case) {
                 terminator_ = vk;
                 return Action::AutoConvert;
             }
@@ -178,19 +176,15 @@ TextTracker::Action TextTracker::on_key(const HookManager::KeyEvent& event) {
         glyphs_.push_back(Glyph{*ch, vk, event.shift, event.caps, layout});
     }
 
-    // Correct as soon as the first letters unambiguously belong to the other
-    // layout, without waiting for space/Enter/Tab. Only from min_word_length
-    // letters on, so single/double letter particles still wait for a delimiter.
-    const std::size_t min_length =
-        config_ != nullptr ? config_->min_word_length : LayoutDetector::min_word_length;
-    const std::wstring typed = current_word();
-    // Early conversion fires only when the whole typed text already maps to a
-    // known word of the other layout (see should_switch_early), so ordinary
-    // words and names are not touched just because a prefix looked foreign.
-    if (config_ != nullptr && config_->auto_switch && glyphs_.size() >= min_length &&
-        LayoutDetector::should_switch_early(typed, converted_word(), source_layout(), min_length)) {
-        terminator_ = 0;
-        return Action::AutoConvert;
+    // Correct as soon as the word matches a curated trigger or rule (or, as a
+    // fallback, maps to a whole known word), without waiting for space/Enter/Tab.
+    if (auto_actions_enabled() && !glyphs_.empty() &&
+        glyphs_.size() >= (config_ != nullptr ? config_->min_word_length : LayoutDetector::min_word_length)) {
+        const LayoutDetector::WordDecision decision = plan_auto(true);
+        if (decision.switch_layout) {
+            terminator_ = 0;
+            return Action::AutoConvert;
+        }
     }
 
     return Action::DiscardUndo;
@@ -201,10 +195,11 @@ void TextTracker::clear() noexcept {
     terminator_ = 0;
     target_window_ = nullptr;
     finalized_ = false;
+    auto_switch_allowed_ = true;
 }
 
-void TextTracker::finalize(std::wstring_view converted, UINT terminator) {
-    assign_converted(converted);
+void TextTracker::finalize(std::wstring_view converted, UINT terminator, Translator::Layout display_layout) {
+    assign_converted(converted, display_layout);
     if (glyphs_.empty()) {
         return;
     }
@@ -212,7 +207,7 @@ void TextTracker::finalize(std::wstring_view converted, UINT terminator) {
     finalized_ = true;
 }
 
-void TextTracker::assign_converted(std::wstring_view converted) {
+void TextTracker::assign_converted(std::wstring_view converted, Translator::Layout display_layout) {
     if (converted.size() != glyphs_.size()) {
         clear();
         return;
@@ -221,11 +216,10 @@ void TextTracker::assign_converted(std::wstring_view converted) {
     std::vector<Glyph> next;
     next.reserve(converted.size());
 
-    const auto target = Translator::opposite(source_layout());
     for (std::size_t i = 0; i < converted.size(); ++i) {
         Glyph glyph = glyphs_[i];
         glyph.ch = converted[i];
-        glyph.layout = target;
+        glyph.layout = display_layout;
         next.push_back(glyph);
     }
 
@@ -253,15 +247,35 @@ std::wstring TextTracker::converted_word() const {
     return text;
 }
 
-bool TextTracker::should_auto_convert() const {
-    if (glyphs_.empty() || config_ == nullptr || !config_->auto_switch) {
-        return false;
-    }
-    return LayoutDetector::should_switch(
+bool TextTracker::auto_actions_enabled() const noexcept {
+    return glyphs_.empty() == false && config_ != nullptr && config_->enabled &&
+           config_->auto_switch && auto_switch_allowed_;
+}
+
+bool TextTracker::caps_lock_active() const noexcept {
+    return !glyphs_.empty() && std::all_of(glyphs_.begin(), glyphs_.end(), [](const Glyph& glyph) {
+        return glyph.caps;
+    });
+}
+
+LayoutDetector::WordDecision TextTracker::plan_auto(bool early) const {
+    const std::size_t min_length =
+        config_ != nullptr ? config_->min_word_length : LayoutDetector::min_word_length;
+    return LayoutDetector::decide(
         current_word(),
         converted_word(),
         source_layout(),
-        config_->min_word_length);
+        min_length,
+        auto_actions_enabled(),
+        caps_lock_active(),
+        early);
+}
+
+bool TextTracker::should_auto_convert() const {
+    if (!auto_actions_enabled()) {
+        return false;
+    }
+    return plan_auto(true).switch_layout;
 }
 
 Translator::Layout TextTracker::source_layout() const {

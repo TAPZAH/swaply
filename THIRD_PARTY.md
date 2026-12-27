@@ -23,6 +23,7 @@ Swaply использует только перечисленные ниже о�
 - Корпус: [OpenSubtitles 2018](https://opus.nlpl.eu/OpenSubtitles2018.php) (OPUS)
 - Что взято: топ-30 000 буквенных словоформ английского и русского языков
 - Файлы: `assets/dict/en.txt`, `assets/dict/ru.txt`
+- Производные списки ранних триггеров: `assets/dict/triggers-en.txt`, `assets/dict/triggers-ru.txt` — префиксы, построенные из тех же словарей скриптом `tools/gen_triggers.py` (без внешних данных)
 - Пояснение: `assets/dict/ATTRIBUTION.txt`
 
 Списки урезаны до алфавитных токенов длиной 2–32 символа и используются

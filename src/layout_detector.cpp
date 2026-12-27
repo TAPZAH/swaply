@@ -1,5 +1,7 @@
 #include "layout_detector.h"
 
+#include "rules.h"
+#include "triggers.h"
 #include "utf8.h"
 #include "word_index.h"
 
@@ -510,6 +512,7 @@ std::unordered_set<std::wstring> g_exceptions;
 WordIndex g_en_index;
 WordIndex g_ru_index;
 bool g_indexes_ready = false;
+LayoutDetector::BehaviorOptions g_behavior{};
 
 void ensure_indexes() {
     if (g_indexes_ready) {
@@ -885,6 +888,16 @@ void LayoutDetector::load_bundled_dictionaries() {
         g_en_index.finalize();
         g_ru_index.finalize();
     }
+    static_cast<void>(Triggers::load_file(dir + sep + L"triggers-en.txt", Translator::Layout::En));
+    static_cast<void>(Triggers::load_file(dir + sep + L"triggers-ru.txt", Translator::Layout::Ru));
+}
+
+void LayoutDetector::set_behavior_options(const BehaviorOptions& options) noexcept {
+    g_behavior = options;
+}
+
+LayoutDetector::BehaviorOptions LayoutDetector::behavior_options() noexcept {
+    return g_behavior;
 }
 
 void LayoutDetector::set_user_words(const std::vector<std::string>& extra_en, const std::vector<std::string>& extra_ru) {
@@ -1017,6 +1030,148 @@ namespace {
     return has_dot && letters >= 2;
 }
 
+[[nodiscard]] bool is_upper_letter(wchar_t ch) noexcept {
+    return (ch >= L'A' && ch <= L'Z') || (ch >= L'А' && ch <= L'Я') || ch == L'Ё';
+}
+
+[[nodiscard]] bool is_lower_letter(wchar_t ch) noexcept {
+    return (ch >= L'a' && ch <= L'z') || (ch >= L'а' && ch <= L'я') || ch == L'ё';
+}
+
+[[nodiscard]] bool is_all_caps_word(std::wstring_view text) noexcept {
+    int letters = 0;
+    int upper = 0;
+    for (const wchar_t ch : text) {
+        if (is_latin(ch) || is_cyrillic(ch)) {
+            ++letters;
+            if (is_upper_letter(ch)) {
+                ++upper;
+            }
+        }
+    }
+    return letters >= 2 && upper == letters;
+}
+
+[[nodiscard]] bool looks_like_secret_token_impl(std::wstring_view text) noexcept {
+    if (text.size() < 8) {
+        return false;
+    }
+    int lower = 0;
+    int upper = 0;
+    int digits = 0;
+    int symbols = 0;
+    for (const wchar_t ch : text) {
+        if (is_lower_letter(ch)) {
+            ++lower;
+        } else if (is_upper_letter(ch)) {
+            ++upper;
+        } else if (ch >= L'0' && ch <= L'9') {
+            ++digits;
+        } else if (ch >= 0x20 && ch != 0x7F) {
+            ++symbols;
+        }
+    }
+    int classes = 0;
+    classes += lower > 0 ? 1 : 0;
+    classes += upper > 0 ? 1 : 0;
+    classes += digits > 0 ? 1 : 0;
+    classes += symbols > 0 ? 1 : 0;
+    return classes >= 3 && (digits > 0 || symbols > 0);
+}
+
+[[nodiscard]] bool normalize_two_upper(std::wstring_view text, std::wstring& out) {
+    if (text.size() < 3) {
+        return false;
+    }
+    std::size_t letters = 0;
+    bool first_upper = false;
+    bool second_upper = false;
+    bool rest_lower = true;
+    std::wstring result;
+    result.reserve(text.size());
+    for (const wchar_t ch : text) {
+        if (!(is_latin(ch) || is_cyrillic(ch))) {
+            return false;
+        }
+        if (letters == 0) {
+            first_upper = is_upper_letter(ch);
+        } else if (letters == 1) {
+            second_upper = is_upper_letter(ch);
+        } else if (!is_lower_letter(ch)) {
+            rest_lower = false;
+        }
+        ++letters;
+        if (letters == 1) {
+            result.push_back(is_lower_letter(ch) ? static_cast<wchar_t>(ch - L'a' + L'A') : ch);
+            if (ch >= L'а' && ch <= L'я') {
+                result.back() = static_cast<wchar_t>(ch - L'а' + L'А');
+            } else if (ch == L'ё') {
+                result.back() = L'Ё';
+            }
+        } else {
+            result.push_back(is_upper_letter(ch) ? static_cast<wchar_t>(ch - L'A' + L'a') : ch);
+            if (ch >= L'А' && ch <= L'Я') {
+                result.back() = static_cast<wchar_t>(ch - L'А' + L'а');
+            } else if (ch == L'Ё') {
+                result.back() = L'ё';
+            }
+        }
+    }
+    if (letters < 3 || !first_upper || !second_upper || !rest_lower) {
+        return false;
+    }
+    // Second character must become lower-case too.
+    const wchar_t second = result[1];
+    if (second >= L'A' && second <= L'Z') {
+        result[1] = static_cast<wchar_t>(second - L'A' + L'a');
+    } else if (second >= L'А' && second <= L'Я') {
+        result[1] = static_cast<wchar_t>(second - L'А' + L'а');
+    } else if (second == L'Ё') {
+        result[1] = L'ё';
+    }
+    out = std::move(result);
+    return true;
+}
+
+[[nodiscard]] bool normalize_inverted_case(
+    std::wstring_view text,
+    bool caps_lock_active,
+    std::wstring& out) {
+    if (!caps_lock_active || text.size() < 3) {
+        return false;
+    }
+    std::size_t letters = 0;
+    bool first_lower = false;
+    bool rest_upper = true;
+    std::wstring result;
+    result.reserve(text.size());
+    for (const wchar_t ch : text) {
+        if (!(is_latin(ch) || is_cyrillic(ch))) {
+            return false;
+        }
+        if (letters == 0) {
+            first_lower = is_lower_letter(ch);
+        } else if (!is_upper_letter(ch)) {
+            rest_upper = false;
+        }
+        ++letters;
+        wchar_t lower = ch;
+        if (ch >= L'A' && ch <= L'Z') {
+            lower = static_cast<wchar_t>(ch - L'A' + L'a');
+        } else if (ch >= L'А' && ch <= L'Я') {
+            lower = static_cast<wchar_t>(ch - L'А' + L'а');
+        } else if (ch == L'Ё') {
+            lower = L'ё';
+        }
+        result.push_back(lower);
+    }
+    if (letters < 3 || !first_lower || !rest_upper) {
+        return false;
+    }
+    out = std::move(result);
+    return true;
+}
+
 [[nodiscard]] bool should_switch_atom(
     std::wstring_view typed,
     std::wstring_view converted,
@@ -1034,18 +1189,35 @@ namespace {
         return false;
     }
 
+    const std::wstring typed_core = letter_core(typed);
+    const std::wstring converted_core = letter_core(converted);
+    if (typed_core.empty() || typed_core == converted_core) {
+        return false;
+    }
+
+    const RuleDecision rule = RuleEngine::evaluate(typed, converted);
+    if (rule == RuleDecision::Keep) {
+        return false;
+    }
+    if (rule == RuleDecision::Convert && typed_core.size() >= min_length) {
+        return true;
+    }
+
+    if (g_behavior.dont_convert_capitals && is_all_caps_word(typed)) {
+        return false;
+    }
+
+    if (g_behavior.ignore_password_like_tokens &&
+        (looks_like_secret_token_impl(typed) || looks_like_secret_token_impl(converted))) {
+        return false;
+    }
+
     if (matches_user_exception(typed) || matches_xneur_exception(typed, source)) {
         return false;
     }
 
     if (wrong_layout_by_symbols(typed, converted, source)) {
         return true;
-    }
-
-    const std::wstring typed_core = letter_core(typed);
-    const std::wstring converted_core = letter_core(converted);
-    if (typed_core.empty() || typed_core == converted_core) {
-        return false;
     }
 
     const auto target = Translator::opposite(source);
@@ -1123,13 +1295,42 @@ namespace {
     return typed_hits >= 2 && converted_hits == 0;
 }
 
-}  // namespace
-
-bool LayoutDetector::should_switch(
+[[nodiscard]] bool should_switch_internal(
     std::wstring_view typed,
     std::wstring_view converted,
     Translator::Layout source,
     std::size_t min_length) {
+    if (source == Translator::Layout::Other) {
+        source = Translator::infer_layout(typed);
+    }
+    if (LayoutDetector::is_technical_token(typed) || LayoutDetector::is_technical_token(converted)) {
+        return false;
+    }
+    if (is_initial_token(typed) || is_initial_token(converted)) {
+        return false;
+    }
+
+    const std::wstring typed_core_whole = letter_core(typed);
+    const std::wstring converted_core_whole = letter_core(converted);
+    if (typed_core_whole.empty() || typed_core_whole == converted_core_whole) {
+        return false;
+    }
+
+    const RuleDecision whole_rule = RuleEngine::evaluate(typed, converted);
+    if (whole_rule == RuleDecision::Keep) {
+        return false;
+    }
+    if (whole_rule == RuleDecision::Convert && typed_core_whole.size() >= min_length) {
+        return true;
+    }
+    if (g_behavior.dont_convert_capitals && is_all_caps_word(typed)) {
+        return false;
+    }
+    if (g_behavior.ignore_password_like_tokens &&
+        (looks_like_secret_token_impl(typed) || looks_like_secret_token_impl(converted))) {
+        return false;
+    }
+
     if (should_switch_atom(typed, converted, source, min_length)) {
         return true;
     }
@@ -1146,6 +1347,14 @@ bool LayoutDetector::should_switch(
         if (typed_core.empty()) {
             continue;
         }
+        const RuleDecision part_rule = RuleEngine::evaluate(typed_parts[i], converted_parts[i]);
+        if (part_rule == RuleDecision::Keep) {
+            return false;
+        }
+        if (part_rule == RuleDecision::Convert && typed_core.size() >= min_length) {
+            any_switch = true;
+            continue;
+        }
         if (is_known(typed_core, source == Translator::Layout::Other
                                      ? Translator::infer_layout(typed)
                                      : source)) {
@@ -1158,7 +1367,7 @@ bool LayoutDetector::should_switch(
     return any_switch;
 }
 
-bool LayoutDetector::should_switch_early(
+[[nodiscard]] bool should_switch_early_internal(
     std::wstring_view typed,
     std::wstring_view converted,
     Translator::Layout source,
@@ -1173,6 +1382,26 @@ bool LayoutDetector::should_switch_early(
     if (is_initial_token(typed) || is_initial_token(converted)) {
         return false;
     }
+
+    const std::wstring typed_core = letter_core(typed);
+    const std::wstring converted_core = letter_core(converted);
+    if (typed_core.empty() || typed_core == converted_core) {
+        return false;
+    }
+
+    const RuleDecision rule = RuleEngine::evaluate(typed, converted);
+    if (rule == RuleDecision::Keep) {
+        return false;
+    }
+
+    if (g_behavior.dont_convert_capitals && is_all_caps_word(typed)) {
+        return false;
+    }
+    if (g_behavior.ignore_password_like_tokens &&
+        (looks_like_secret_token_impl(typed) || looks_like_secret_token_impl(converted))) {
+        return false;
+    }
+
     if (matches_user_exception(typed) || matches_xneur_exception(typed, source)) {
         return false;
     }
@@ -1181,13 +1410,11 @@ bool LayoutDetector::should_switch_early(
         return true;
     }
 
-    const std::wstring typed_core = letter_core(typed);
-    const std::wstring converted_core = letter_core(converted);
-    if (typed_core.empty() || typed_core == converted_core) {
-        return false;
-    }
     if (typed_core.size() < min_length) {
         return false;
+    }
+    if (rule == RuleDecision::Convert) {
+        return true;
     }
 
     const auto target = Translator::opposite(source);
@@ -1197,13 +1424,80 @@ bool LayoutDetector::should_switch_early(
     if (is_known(typed_core, source)) {
         return false;
     }
-    // Fire early only when the whole typed text already maps to a known word in
-    // the other layout and is not a valid word-in-progress of its own language.
-    if (converted_core.size() < min_length || !is_known(converted_core, target)) {
+
+    const bool target_known = converted_core.size() >= min_length && is_known(converted_core, target);
+    if (!Triggers::has(typed_core, source)) {
+        // Backward-compatible fallback when no curated trigger list is loaded.
+        if (!target_known) {
+            return false;
+        }
+        if (dictionary_has_prefix(typed_core, source)) {
+            return false;
+        }
+        return true;
+    }
+
+    if (converted_core.size() < min_length) {
         return false;
     }
     if (dictionary_has_prefix(typed_core, source)) {
         return false;
     }
-    return true;
+    return target_known || dictionary_has_prefix(converted_core, target);
+}
+
+}  // namespace
+
+bool LayoutDetector::looks_like_secret_token(std::wstring_view text) noexcept {
+    return looks_like_secret_token_impl(text);
+}
+
+LayoutDetector::WordDecision LayoutDetector::decide(
+    std::wstring_view typed,
+    std::wstring_view converted,
+    Translator::Layout source,
+    std::size_t min_length,
+    bool auto_actions,
+    bool caps_lock_active,
+    bool early) {
+    WordDecision decision;
+    decision.output = std::wstring(typed);
+    if (!auto_actions) {
+        return decision;
+    }
+
+    decision.switch_layout = early
+                                 ? should_switch_early_internal(typed, converted, source, min_length)
+                                 : should_switch_internal(typed, converted, source, min_length);
+
+    const std::wstring_view provisional = decision.switch_layout ? converted : typed;
+    decision.output = std::wstring(provisional);
+
+    std::wstring normalized;
+    if (g_behavior.fix_two_upper_letters && normalize_two_upper(provisional, normalized)) {
+        decision.correction = CaseCorrection::TwoUpperLetters;
+        decision.output = std::move(normalized);
+    } else if (g_behavior.fix_inverted_case &&
+               normalize_inverted_case(provisional, caps_lock_active, normalized)) {
+        decision.correction = CaseCorrection::InvertedCase;
+        decision.output = std::move(normalized);
+    }
+    decision.rewrite_case = decision.output != provisional;
+    return decision;
+}
+
+bool LayoutDetector::should_switch(
+    std::wstring_view typed,
+    std::wstring_view converted,
+    Translator::Layout source,
+    std::size_t min_length) {
+    return decide(typed, converted, source, min_length, true, false, false).switch_layout;
+}
+
+bool LayoutDetector::should_switch_early(
+    std::wstring_view typed,
+    std::wstring_view converted,
+    Translator::Layout source,
+    std::size_t min_length) {
+    return decide(typed, converted, source, min_length, true, false, true).switch_layout;
 }

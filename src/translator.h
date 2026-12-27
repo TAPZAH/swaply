@@ -33,7 +33,10 @@ public:
         bool caps,
         Layout layout) noexcept;
 
-    [[nodiscard]] static std::optional<PhysicalKey> key_from_char(wchar_t ch, Layout layout) noexcept;
+    [[nodiscard]] static std::optional<PhysicalKey> key_from_char(
+        wchar_t ch,
+        Layout layout,
+        bool caps_lock_on = false) noexcept;
 
     [[nodiscard]] static std::wstring convert(std::wstring_view text);
 };

@@ -1,7 +1,9 @@
 #include "settings_dialog.h"
 
+#include "apps_dialog.h"
 #include "hotkey.h"
 #include "resource.h"
+#include "rules_dialog.h"
 
 #include <commctrl.h>
 
@@ -169,6 +171,26 @@ void fill_key_combo(HWND combo, UINT selected) {
     return static_cast<UINT>(SendMessageW(combo, CB_GETITEMDATA, static_cast<WPARAM>(index), 0));
 }
 
+void fill_selection_combo(HWND combo, SelectionMode mode) {
+    SendMessageW(combo, CB_RESETCONTENT, 0, 0);
+    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Авто: UIA, затем буфер обмена"));
+    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Только UIA (TextPattern)"));
+    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Только буфер обмена"));
+    const int index = mode == SelectionMode::Uia ? 1 : (mode == SelectionMode::Clipboard ? 2 : 0);
+    SendMessageW(combo, CB_SETCURSEL, static_cast<WPARAM>(index), 0);
+}
+
+[[nodiscard]] SelectionMode selection_from_combo(HWND combo) {
+    const int index = static_cast<int>(SendMessageW(combo, CB_GETCURSEL, 0, 0));
+    if (index == 1) {
+        return SelectionMode::Uia;
+    }
+    if (index == 2) {
+        return SelectionMode::Clipboard;
+    }
+    return SelectionMode::Auto;
+}
+
 void write_hotkey(HWND hwnd, const HotkeyControls& ids, const Hotkey& key) {
     set_check(hwnd, ids.ctrl_id, key.ctrl);
     set_check(hwnd, ids.alt_id, key.alt);
@@ -200,9 +222,15 @@ INT_PTR CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam
         set_check(hwnd, IDC_CHK_UPDATES, state->config->check_updates);
         set_check(hwnd, IDC_CHK_AUTO, state->config->auto_switch);
         set_check(hwnd, IDC_CHK_PASSWORD, state->config->ignore_password_fields);
+        set_check(hwnd, IDC_CHK_PASSWORD_HEURISTIC, state->config->ignore_password_like_tokens);
+        set_check(hwnd, IDC_CHK_FIX_TWO, state->config->fix_two_upper_letters);
+        set_check(hwnd, IDC_CHK_FIX_INVERTED, state->config->fix_inverted_case);
+        set_check(hwnd, IDC_CHK_DONT_CAPS, state->config->dont_convert_capitals);
         set_check(hwnd, IDC_CHK_AUTOSTART, state->config->start_with_windows);
         SetDlgItemInt(hwnd, IDC_EDIT_MINLEN, static_cast<UINT>(state->config->min_word_length), FALSE);
-        set_text(hwnd, IDC_EDIT_EXCLUDED, join_lines(state->config->excluded_processes));
+        fill_selection_combo(GetDlgItem(hwnd, IDC_CMB_SELECTION), state->config->selection_mode);
+        SetDlgItemInt(hwnd, IDC_EDIT_CLIPBOARD_TIMEOUT, state->config->clipboard_timeout_ms, FALSE);
+        SetDlgItemInt(hwnd, IDC_EDIT_CLIPBOARD_DELAY, state->config->clipboard_restore_delay_ms, FALSE);
         set_text(hwnd, IDC_EDIT_EXTRA_EN, join_lines(state->config->extra_en));
         set_text(hwnd, IDC_EDIT_EXTRA_RU, join_lines(state->config->extra_ru));
         set_text(hwnd, IDC_EDIT_EXCEPTIONS, join_lines(state->config->exceptions));
@@ -222,24 +250,46 @@ INT_PTR CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam
 
     if (msg == WM_COMMAND) {
         const int id = LOWORD(wparam);
+        if (id == IDC_BTN_RULES) {
+            static_cast<void>(show_rules_dialog(hwnd, state->config->rules));
+            return TRUE;
+        }
+        if (id == IDC_BTN_APPS) {
+            static_cast<void>(show_apps_dialog(hwnd, *state->config));
+            return TRUE;
+        }
         if (id == IDOK) {
             BOOL translated = FALSE;
             const UINT min_length = GetDlgItemInt(hwnd, IDC_EDIT_MINLEN, &translated, FALSE);
             if (translated && min_length >= 2 && min_length <= 32) {
                 state->config->min_word_length = min_length;
             }
+            translated = FALSE;
+            const UINT timeout = GetDlgItemInt(hwnd, IDC_EDIT_CLIPBOARD_TIMEOUT, &translated, FALSE);
+            if (translated && timeout >= 50 && timeout <= 60000) {
+                state->config->clipboard_timeout_ms = timeout;
+            }
+            translated = FALSE;
+            const UINT delay = GetDlgItemInt(hwnd, IDC_EDIT_CLIPBOARD_DELAY, &translated, FALSE);
+            if (translated && delay <= 60000) {
+                state->config->clipboard_restore_delay_ms = delay;
+            }
 
             state->config->enabled = get_check(hwnd, IDC_CHK_ENABLED);
             state->config->check_updates = get_check(hwnd, IDC_CHK_UPDATES);
             state->config->auto_switch = get_check(hwnd, IDC_CHK_AUTO);
             state->config->ignore_password_fields = get_check(hwnd, IDC_CHK_PASSWORD);
+            state->config->ignore_password_like_tokens = get_check(hwnd, IDC_CHK_PASSWORD_HEURISTIC);
+            state->config->fix_two_upper_letters = get_check(hwnd, IDC_CHK_FIX_TWO);
+            state->config->fix_inverted_case = get_check(hwnd, IDC_CHK_FIX_INVERTED);
+            state->config->dont_convert_capitals = get_check(hwnd, IDC_CHK_DONT_CAPS);
+            state->config->selection_mode = selection_from_combo(GetDlgItem(hwnd, IDC_CMB_SELECTION));
             state->config->start_with_windows =
                 !is_portable_install() && get_check(hwnd, IDC_CHK_AUTOSTART);
             state->config->convert_word = read_hotkey(hwnd, kConvert);
             state->config->convert_selection = read_hotkey(hwnd, kSelection);
             state->config->learn_word = read_hotkey(hwnd, kLearn);
             state->config->undo_conversion = read_hotkey(hwnd, kUndo);
-            state->config->excluded_processes = split_lines(get_text(hwnd, IDC_EDIT_EXCLUDED));
             state->config->extra_en = split_lines(get_text(hwnd, IDC_EDIT_EXTRA_EN));
             state->config->extra_ru = split_lines(get_text(hwnd, IDC_EDIT_EXTRA_RU));
             state->config->exceptions = split_lines(get_text(hwnd, IDC_EDIT_EXCEPTIONS));
@@ -281,11 +331,12 @@ void show_about_dialog(HWND parent) {
 bool show_settings_dialog(HWND parent, AppConfig& config) {
     INITCOMMONCONTROLSEX icc{};
     icc.dwSize = sizeof(icc);
-    icc.dwICC = ICC_STANDARD_CLASSES | ICC_WIN95_CLASSES;
+    icc.dwICC = ICC_STANDARD_CLASSES | ICC_WIN95_CLASSES | ICC_LISTVIEW_CLASSES;
     InitCommonControlsEx(&icc);
 
+    AppConfig draft = config;
     DialogState state{};
-    state.config = &config;
+    state.config = &draft;
 
     const HINSTANCE instance = GetModuleHandleW(nullptr);
     const INT_PTR result = DialogBoxParamW(
@@ -294,5 +345,9 @@ bool show_settings_dialog(HWND parent, AppConfig& config) {
         parent,
         settings_proc,
         reinterpret_cast<LPARAM>(&state));
-    return result == IDOK;
+    if (result == IDOK) {
+        config = std::move(draft);
+        return true;
+    }
+    return false;
 }

@@ -7,17 +7,21 @@
  * (at your option) any later version.
  */
 
+#include "app_profiles.h"
 #include "config.h"
 #include "hook_manager.h"
 #include "input_sim.h"
 #include "layout_detector.h"
+#include "password_guard.h"
 #include "resource.h"
+#include "rules.h"
 #include "settings_dialog.h"
 #include "text_tracker.h"
 #include "translator.h"
 #include "tray_icon.h"
 #include "updater.h"
 #include "version.h"
+#include "window_context.h"
 
 #include <algorithm>
 #include <atomic>
@@ -36,6 +40,10 @@ namespace {
 constexpr wchar_t kWindowClassName[] = L"Swaply.HiddenTrayWindow";
 constexpr wchar_t kInstanceMutexName[] = L"Local\\Swaply.single_instance";
 constexpr UINT update_check_message = WM_APP + 4;
+constexpr UINT policy_changed_message = WM_APP + 6;
+constexpr UINT_PTR policy_timer_id = 1;
+constexpr UINT policy_timer_ms = 200;
+std::atomic<bool> g_policy_event_pending{false};
 
 [[noreturn]] void throw_last_error(const char* what) {
     throw std::system_error(
@@ -173,6 +181,14 @@ struct AppState {
     UINT taskbar_created = 0;
     HWND window = nullptr;
     std::atomic<bool> update_check_running{false};
+    HWND active_window = nullptr;
+    HWND active_focus = nullptr;
+    AppPolicy active_policy{};
+    bool active_capture = false;
+    bool active_auto = false;
+    bool active_hotkeys = false;
+    bool active_full_unhook = false;
+    bool draining = false;
 };
 
 void start_update_check(AppState& state, bool silent) {
@@ -310,6 +326,118 @@ void sync_tray(AppState& state) {
     }
 }
 
+void clear_dynamic_state(AppState& state) {
+    if (state.hook != nullptr) {
+        state.hook->clear_queue();
+    }
+    if (state.tracker != nullptr) {
+        state.tracker->clear();
+    }
+    state.last.clear();
+}
+
+void refresh_policy(AppState& state, bool force) {
+    if (state.config == nullptr || state.hook == nullptr) {
+        return;
+    }
+
+    const HWND foreground = WindowContext::foreground();
+    if (foreground == nullptr) {
+        if (state.active_window != nullptr) {
+            clear_dynamic_state(state);
+        }
+        state.hook->set_policy(nullptr, false, false, false);
+        state.active_window = nullptr;
+        state.active_focus = nullptr;
+        state.active_capture = false;
+        state.active_auto = false;
+        state.active_hotkeys = false;
+        state.active_full_unhook = false;
+        return;
+    }
+
+    const HWND focus = WindowContext::focused_control(foreground);
+    if (force || foreground != state.active_window || focus != state.active_focus) {
+        PasswordGuard::invalidate_cache();
+    }
+    state.active_focus = focus;
+
+    const WindowInfo info = WindowContext::describe(foreground);
+    AppPolicy policy = AppProfiles::resolve(*state.config, info);
+    const bool own_process = WindowContext::process_id(foreground) == GetCurrentProcessId();
+    const bool full_unhook = policy.full_unhook && !own_process;
+
+    if (full_unhook) {
+        if (!state.hook->suspended()) {
+            state.hook->suspend();
+        }
+        state.hook->set_policy(nullptr, false, false, false);
+        const bool changed = force || state.active_window != foreground || !state.active_full_unhook ||
+                             state.active_capture;
+        if (changed) {
+            clear_dynamic_state(state);
+        }
+        policy.auto_switch = false;
+        policy.manual_hotkeys = false;
+        policy.full_unhook = true;
+        state.active_window = foreground;
+        state.active_focus = focus;
+        state.active_policy = policy;
+        state.active_capture = false;
+        state.active_auto = false;
+        state.active_hotkeys = false;
+        state.active_full_unhook = true;
+        return;
+    }
+
+    if (state.hook->suspended()) {
+        if (!state.hook->resume()) {
+            state.hook->set_policy(nullptr, false, false, false);
+            state.active_window = nullptr;
+            state.active_capture = false;
+            state.active_auto = false;
+            state.active_hotkeys = false;
+            state.active_full_unhook = false;
+            return;
+        }
+        clear_dynamic_state(state);
+        force = true;
+    }
+    if (force) {
+        clear_dynamic_state(state);
+    }
+
+    bool protected_context = false;
+    if (!own_process && state.config->enabled && state.config->ignore_password_fields) {
+        protected_context = PasswordGuard::is_password_context(foreground, *state.config);
+    }
+
+    const bool auto_allowed = state.config->enabled && policy.auto_switch && !own_process && !protected_context;
+    const bool hotkeys_allowed =
+        state.config->enabled && policy.manual_hotkeys && !own_process && !protected_context;
+    const bool capture = state.config->enabled && !own_process && !protected_context &&
+                         (auto_allowed || hotkeys_allowed);
+    policy.auto_switch = auto_allowed;
+    policy.manual_hotkeys = hotkeys_allowed;
+    policy.full_unhook = false;
+
+    const bool changed = state.active_window != foreground || state.active_capture != capture ||
+                         state.active_auto != auto_allowed || state.active_hotkeys != hotkeys_allowed ||
+                         state.active_full_unhook;
+    if (changed) {
+        clear_dynamic_state(state);
+    }
+
+    state.active_window = foreground;
+    state.active_focus = focus;
+    state.active_policy = policy;
+    state.active_capture = capture;
+    state.active_auto = auto_allowed;
+    state.active_hotkeys = hotkeys_allowed;
+    state.active_full_unhook = false;
+    state.hook->set_policy(foreground, capture, hotkeys_allowed, auto_allowed);
+}
+
 void apply_runtime_config(AppState& state) {
     if (state.config == nullptr) {
         return;
@@ -317,6 +445,13 @@ void apply_runtime_config(AppState& state) {
 
     LayoutDetector::set_user_words(state.config->extra_en, state.config->extra_ru);
     LayoutDetector::set_exceptions(state.config->exceptions);
+    LayoutDetector::BehaviorOptions options;
+    options.fix_two_upper_letters = state.config->fix_two_upper_letters;
+    options.fix_inverted_case = state.config->fix_inverted_case;
+    options.dont_convert_capitals = state.config->dont_convert_capitals;
+    options.ignore_password_like_tokens = state.config->ignore_password_like_tokens;
+    LayoutDetector::set_behavior_options(options);
+    RuleEngine::set_rules(state.config->rules);
     if (state.hook != nullptr) {
         state.hook->set_enabled(state.config->enabled);
         state.hook->set_eat_delimiters(state.config->enabled && state.config->auto_switch);
@@ -327,6 +462,7 @@ void apply_runtime_config(AppState& state) {
             state.config->undo_conversion.pack());
     }
     sync_tray(state);
+    refresh_policy(state, true);
 }
 
 [[nodiscard]] std::string wide_to_utf8(std::wstring_view text) {
@@ -376,6 +512,7 @@ void remember_conversion(
     std::wstring original,
     std::wstring converted,
     Translator::Layout source,
+    Translator::Layout target,
     UINT terminator,
     HWND window) {
     if (original.empty() || original == converted) {
@@ -386,7 +523,7 @@ void remember_conversion(
     state.last.original = std::move(original);
     state.last.converted = std::move(converted);
     state.last.source = source;
-    state.last.target = Translator::opposite(source);
+    state.last.target = target;
     state.last.terminator = terminator;
     state.last.window = window;
     state.last.valid = true;
@@ -419,62 +556,92 @@ void undo_last_conversion(AppState& state) {
     }
 }
 
-void convert_current_word(AppState& state, bool auto_convert) {
+bool convert_current_word(AppState& state, bool auto_convert) {
     if (state.tracker == nullptr) {
-        return;
+        return false;
     }
 
     TextTracker& tracker = *state.tracker;
     const std::wstring word = tracker.current_word();
     if (word.empty()) {
-        return;
+        return false;
     }
     const HWND target_window = tracker.target_window();
     if (target_window == nullptr || target_window != GetForegroundWindow()) {
         tracker.clear();
         state.last.clear();
-        return;
+        return false;
     }
 
-    const std::wstring converted = tracker.converted_word();
     const auto source = tracker.source_layout();
-    const auto target = Translator::opposite(source);
     const bool was_finalized = tracker.finalized();
+    std::wstring output;
+    Translator::Layout target_layout = Translator::opposite(source);
+    bool layout_switch = true;
+
+    if (auto_convert) {
+        const LayoutDetector::WordDecision decision = tracker.plan_auto(tracker.terminator() == 0);
+        if (!decision.switch_layout && !decision.rewrite_case) {
+            return false;
+        }
+        output = decision.output;
+        layout_switch = decision.switch_layout;
+        target_layout = layout_switch ? Translator::opposite(source) : source;
+    } else {
+        output = tracker.converted_word();
+    }
+
+    if (output.empty()) {
+        tracker.clear();
+        state.last.clear();
+        return false;
+    }
+
+    if (!auto_convert && output == word) {
+        state.last.clear();
+        InputSimulator::activate_layout(target_layout);
+        return false;
+    }
+
     // A finalized word already has its delimiter in the document, so a manual
     // conversion must delete it too. An auto conversion at a delimiter had the
     // delimiter swallowed, so it only deletes the word itself.
     const UINT terminator = (auto_convert || was_finalized) ? tracker.terminator() : 0;
     const std::size_t delete_count = word.size() + ((!auto_convert && was_finalized) ? 1 : 0);
 
-    if (converted != word) {
-        if (!InputSimulator::replace_text(target_window, delete_count, converted, terminator, target)) {
-            tracker.clear();
-            state.last.clear();
-            return;
-        }
-        remember_conversion(state, word, converted, source, terminator, target_window);
-    } else {
+    if (!InputSimulator::replace_text(target_window, delete_count, output, terminator, target_layout)) {
+        tracker.clear();
         state.last.clear();
-        InputSimulator::activate_layout(target);
-        return;
+        return false;
     }
+    remember_conversion(state, word, output, source, target_layout, terminator, target_window);
 
     if (terminator != 0) {
         // Word ended at a delimiter (auto) or was converted via the hotkey after
         // it: keep word + delimiter so the hotkey can keep toggling the layout.
-        tracker.finalize(converted, terminator);
+        tracker.finalize(output, terminator, target_layout);
     } else {
         // Early prefix match: keep the word so the rest can be typed in the
         // already switched layout.
-        tracker.assign_converted(converted);
+        tracker.assign_converted(output, target_layout);
     }
+    return true;
+}
+
+SelectionOptions current_selection_options(const AppState& state) {
+    SelectionOptions options;
+    options.mode = state.active_policy.selection_mode;
+    options.clipboard_timeout_ms = state.active_policy.clipboard_timeout_ms;
+    options.clipboard_restore_delay_ms = state.active_policy.clipboard_restore_delay_ms;
+    return options;
 }
 
 void drain_key_queue(AppState& state) {
-    if (state.hook == nullptr || state.tracker == nullptr) {
+    if (state.hook == nullptr || state.tracker == nullptr || state.draining) {
         return;
     }
 
+    state.draining = true;
     state.hook->begin_drain();
     bool deferred_auto_convert = false;
     HookManager::KeyEvent event{};
@@ -491,20 +658,22 @@ void drain_key_queue(AppState& state) {
 
     while (state.hook->try_pop(event)) {
         const auto action = state.tracker->on_key(event);
+        bool delimiter_consumed = false;
         switch (action) {
         case TextTracker::Action::ConvertWord:
-            convert_current_word(state, false);
+            static_cast<void>(convert_current_word(state, false));
             break;
         case TextTracker::Action::AutoConvert:
             if (state.tracker->terminator() == 0 && state.hook->has_pending_events()) {
                 deferred_auto_convert = true;
             } else {
-                convert_current_word(state, true);
+                const bool converted = convert_current_word(state, true);
                 deferred_auto_convert = false;
+                delimiter_consumed = converted && state.tracker->terminator() != 0;
             }
             break;
         case TextTracker::Action::ConvertSelection:
-            InputSimulator::convert_selection();
+            static_cast<void>(InputSimulator::convert_selection(current_selection_options(state)));
             state.last.clear();
             if (state.tracker != nullptr) {
                 state.tracker->clear();
@@ -517,7 +686,7 @@ void drain_key_queue(AppState& state) {
             if (state.last.valid) {
                 undo_last_conversion(state);
             } else {
-                InputSimulator::convert_selection();
+                static_cast<void>(InputSimulator::convert_selection(current_selection_options(state)));
                 state.last.clear();
                 if (state.tracker != nullptr) {
                     state.tracker->clear();
@@ -530,15 +699,17 @@ void drain_key_queue(AppState& state) {
         case TextTracker::Action::None:
             break;
         }
-        if (is_swallowed_delimiter(event) && action != TextTracker::Action::AutoConvert &&
-            state.config != nullptr && state.config->enabled && state.config->auto_switch) {
+        if (is_swallowed_delimiter(event) && !delimiter_consumed &&
+            state.config != nullptr && state.config->enabled && state.config->auto_switch &&
+            event.auto_switch_allowed) {
             InputSimulator::send_virtual_key(event.info.vkCode);
         }
     }
 
     if (deferred_auto_convert && state.tracker->should_auto_convert()) {
-        convert_current_word(state, true);
+        static_cast<void>(convert_current_word(state, true));
     }
+    state.draining = false;
 }
 
 bool handle_command(AppState& state, HWND hwnd, WPARAM wparam) {
@@ -550,23 +721,12 @@ bool handle_command(AppState& state, HWND hwnd, WPARAM wparam) {
     case TrayIcon::enabled_command_id:
         state.config->enabled = !state.config->enabled;
         state.config->save();
-        if (state.hook != nullptr) {
-            state.hook->set_enabled(state.config->enabled);
-            state.hook->set_eat_delimiters(state.config->enabled && state.config->auto_switch);
-        }
-        sync_tray(state);
-        if (state.tracker != nullptr) {
-            state.tracker->clear();
-        }
-        state.last.clear();
+        apply_runtime_config(state);
         return true;
     case TrayIcon::auto_switch_command_id:
         state.config->auto_switch = !state.config->auto_switch;
         state.config->save();
-        if (state.hook != nullptr) {
-            state.hook->set_eat_delimiters(state.config->enabled && state.config->auto_switch);
-        }
-        sync_tray(state);
+        apply_runtime_config(state);
         return true;
     case TrayIcon::enter_tab_command_id:
         state.config->keep_after_enter_tab = !state.config->keep_after_enter_tab;
@@ -587,10 +747,6 @@ bool handle_command(AppState& state, HWND hwnd, WPARAM wparam) {
             state.config->save();
             state.config->apply_autostart();
             apply_runtime_config(state);
-            if (state.tracker != nullptr) {
-                state.tracker->clear();
-            }
-            state.last.clear();
         }
         return true;
     case TrayIcon::autostart_command_id:
@@ -614,8 +770,27 @@ LRESULT CALLBACK hidden_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
     auto* state = reinterpret_cast<AppState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
 
     if (state != nullptr) {
+        if (state->draining &&
+            (msg == HookManager::queue_message || msg == policy_changed_message ||
+             msg == HookManager::reset_message || (msg == WM_TIMER && wparam == policy_timer_id))) {
+            if (msg == policy_changed_message) {
+                g_policy_event_pending.store(false, std::memory_order_relaxed);
+            }
+            return 0;
+        }
         if (msg == HookManager::queue_message) {
             drain_key_queue(*state);
+            return 0;
+        }
+
+        if (msg == policy_changed_message) {
+            g_policy_event_pending.store(false, std::memory_order_relaxed);
+            refresh_policy(*state, false);
+            return 0;
+        }
+
+        if (msg == WM_TIMER && wparam == policy_timer_id) {
+            refresh_policy(*state, false);
             return 0;
         }
 
@@ -663,6 +838,84 @@ LRESULT CALLBACK hidden_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
     return DefWindowProcW(hwnd, msg, wparam, lparam);
 }
 
+HWND g_policy_notify_window = nullptr;
+
+void CALLBACK policy_win_event(
+    HWINEVENTHOOK,
+    DWORD event,
+    HWND hwnd,
+    LONG id_object,
+    LONG id_child,
+    DWORD,
+    DWORD) {
+    static_cast<void>(id_object);
+    static_cast<void>(id_child);
+    if (g_policy_notify_window == nullptr) {
+        return;
+    }
+    if (event == EVENT_OBJECT_FOCUS) {
+        const HWND foreground = GetForegroundWindow();
+        HWND root = hwnd != nullptr ? GetAncestor(hwnd, GA_ROOT) : nullptr;
+        if (root == nullptr) {
+            root = hwnd;
+        }
+        if (foreground == nullptr || root != foreground) {
+            return;
+        }
+    }
+    bool expected = false;
+    if (!g_policy_event_pending.compare_exchange_strong(expected, true, std::memory_order_relaxed)) {
+        return;
+    }
+    if (!PostMessageW(g_policy_notify_window, policy_changed_message, 0, 0)) {
+        g_policy_event_pending.store(false, std::memory_order_relaxed);
+    }
+}
+
+class ForegroundEvents {
+public:
+    explicit ForegroundEvents(HWND notify_window) : notify_window_(notify_window) {
+        g_policy_notify_window = notify_window_;
+        foreground_hook_ = SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            nullptr,
+            policy_win_event,
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        focus_hook_ = SetWinEventHook(
+            EVENT_OBJECT_FOCUS,
+            EVENT_OBJECT_FOCUS,
+            nullptr,
+            policy_win_event,
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    }
+
+    ~ForegroundEvents() {
+        if (foreground_hook_ != nullptr) {
+            UnhookWinEvent(foreground_hook_);
+        }
+        if (focus_hook_ != nullptr) {
+            UnhookWinEvent(focus_hook_);
+        }
+        if (g_policy_notify_window == notify_window_) {
+            g_policy_notify_window = nullptr;
+        }
+        g_policy_event_pending.store(false, std::memory_order_relaxed);
+    }
+
+    ForegroundEvents(const ForegroundEvents&) = delete;
+    ForegroundEvents& operator=(const ForegroundEvents&) = delete;
+
+private:
+    HWND notify_window_ = nullptr;
+    HWINEVENTHOOK foreground_hook_ = nullptr;
+    HWINEVENTHOOK focus_hook_ = nullptr;
+};
+
 int run(HINSTANCE instance) {
     SingleInstance instance_guard;
     if (instance_guard.already_running()) {
@@ -689,6 +942,9 @@ int run(HINSTANCE instance) {
     state.window = window.get();
     state.taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
     InputSimulator::restore_system_layouts();
+    PasswordGuard::warm_up();
+    ForegroundEvents foreground_events(window.get());
+    SetTimer(window.get(), policy_timer_id, policy_timer_ms, nullptr);
     apply_runtime_config(state);
     SetWindowLongPtrW(window.get(), GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&state));
 

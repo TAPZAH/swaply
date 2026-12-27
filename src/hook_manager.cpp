@@ -1,6 +1,7 @@
 #include "hook_manager.h"
 
 #include "hotkey.h"
+#include "injection_marker.h"
 
 #include <cstddef>
 #include <stdexcept>
@@ -25,7 +26,7 @@ void close_hook(HHOOK& hook) noexcept {
 }
 
 [[nodiscard]] bool is_injected_key(const KBDLLHOOKSTRUCT& info) noexcept {
-    return (info.flags & (LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED)) != 0;
+    return info.dwExtraInfo == kSwaplyInjectionMarker;
 }
 
 [[nodiscard]] bool is_injected_mouse(const MSLLHOOKSTRUCT& info) noexcept {
@@ -43,23 +44,65 @@ HookManager::HookManager(HWND notify_window) : notify_window_(notify_window) {
 
     instance_ = this;
 
+    install_hooks();
+}
+
+void HookManager::install_hooks() {
+    if (keyboard_hook_ != nullptr && mouse_hook_ != nullptr) {
+        return;
+    }
     const HMODULE module = GetModuleHandleW(nullptr);
     keyboard_hook_ = SetWindowsHookExW(WH_KEYBOARD_LL, keyboard_proc, module, 0);
     if (keyboard_hook_ == nullptr) {
-        instance_ = nullptr;
         throw_last_error("SetWindowsHookExW(WH_KEYBOARD_LL) failed");
     }
 
     mouse_hook_ = SetWindowsHookExW(WH_MOUSE_LL, mouse_proc, module, 0);
     if (mouse_hook_ == nullptr) {
         close_hook(keyboard_hook_);
-        instance_ = nullptr;
         throw_last_error("SetWindowsHookExW(WH_MOUSE_LL) failed");
     }
 }
 
 HookManager::~HookManager() {
     uninstall();
+}
+
+void HookManager::suspend() noexcept {
+    close_hook(mouse_hook_);
+    close_hook(keyboard_hook_);
+    clear_queue();
+}
+
+bool HookManager::resume() noexcept {
+    if (keyboard_hook_ != nullptr && mouse_hook_ != nullptr) {
+        return true;
+    }
+    try {
+        install_hooks();
+        return true;
+    } catch (...) {
+        close_hook(mouse_hook_);
+        close_hook(keyboard_hook_);
+        return false;
+    }
+}
+
+bool HookManager::suspended() const noexcept {
+    return keyboard_hook_ == nullptr || mouse_hook_ == nullptr;
+}
+
+void HookManager::set_policy(HWND window, bool capture, bool hotkeys, bool auto_switch) noexcept {
+    policy_window_.store(window, std::memory_order_relaxed);
+    policy_capture_.store(capture, std::memory_order_relaxed);
+    policy_hotkeys_.store(hotkeys, std::memory_order_relaxed);
+    policy_auto_switch_.store(auto_switch, std::memory_order_relaxed);
+}
+
+void HookManager::clear_queue() noexcept {
+    std::lock_guard lock(mutex_);
+    queue_.clear();
+    notification_pending_ = false;
 }
 
 void HookManager::set_enabled(bool enabled) noexcept {
@@ -94,6 +137,8 @@ void HookManager::uninstall() noexcept {
     if (instance_ == this) {
         instance_ = nullptr;
     }
+    policy_window_.store(nullptr, std::memory_order_relaxed);
+    policy_capture_.store(false, std::memory_order_relaxed);
 }
 
 bool HookManager::try_pop(KeyEvent& out) {
@@ -166,18 +211,28 @@ LRESULT CALLBACK HookManager::keyboard_proc(int code, WPARAM wparam, LPARAM lpar
     if (code == HC_ACTION && instance_ != nullptr && lparam != 0) {
         const auto& info = *reinterpret_cast<const KBDLLHOOKSTRUCT*>(lparam);
         if (!is_injected_key(info)) {
-            const KeyEvent event = snapshot(wparam, info);
-            instance_->enqueue(event);
-            if (instance_->enabled_.load(std::memory_order_relaxed) && instance_->matches_hotkey(event)) {
-                return 1;
-            }
-            // Like Punto: hold space/Enter/Tab until the word is converted, then inject it.
-            const bool delimiter = info.vkCode == VK_SPACE || info.vkCode == VK_RETURN ||
-                                   info.vkCode == VK_TAB;
-            if (delimiter && instance_->eat_delimiters_.load(std::memory_order_relaxed) &&
-                instance_->enabled_.load(std::memory_order_relaxed) && !event.ctrl && !event.alt &&
-                !event.win && !event.shift) {
-                return 1;
+            const HWND foreground = GetForegroundWindow();
+            const HWND policy_window = instance_->policy_window_.load(std::memory_order_relaxed);
+            const bool matches_policy = policy_window != nullptr && foreground == policy_window &&
+                                        instance_->policy_capture_.load(std::memory_order_relaxed);
+            if (matches_policy) {
+                KeyEvent event = snapshot(wparam, info);
+                event.hotkeys_allowed = instance_->policy_hotkeys_.load(std::memory_order_relaxed);
+                event.auto_switch_allowed = instance_->policy_auto_switch_.load(std::memory_order_relaxed);
+                instance_->enqueue(event);
+                if (instance_->enabled_.load(std::memory_order_relaxed) && event.hotkeys_allowed &&
+                    instance_->matches_hotkey(event)) {
+                    return 1;
+                }
+                // Hold space/Enter/Tab until the word is converted, then inject it.
+                const bool delimiter = info.vkCode == VK_SPACE || info.vkCode == VK_RETURN ||
+                                       info.vkCode == VK_TAB;
+                if (delimiter && instance_->enabled_.load(std::memory_order_relaxed) &&
+                    event.auto_switch_allowed &&
+                    instance_->eat_delimiters_.load(std::memory_order_relaxed) &&
+                    !event.ctrl && !event.alt && !event.win && !event.shift) {
+                    return 1;
+                }
             }
         }
     }
@@ -189,15 +244,20 @@ LRESULT CALLBACK HookManager::mouse_proc(int code, WPARAM wparam, LPARAM lparam)
     if (code == HC_ACTION && instance_ != nullptr && lparam != 0) {
         const auto& info = *reinterpret_cast<const MSLLHOOKSTRUCT*>(lparam);
         if (!is_injected_mouse(info)) {
-            switch (wparam) {
-            case WM_LBUTTONDOWN:
-            case WM_RBUTTONDOWN:
-            case WM_MBUTTONDOWN:
-            case WM_XBUTTONDOWN:
-                PostMessageW(instance_->notify_window_, reset_message, 0, 0);
-                break;
-            default:
-                break;
+            const HWND foreground = GetForegroundWindow();
+            const HWND policy_window = instance_->policy_window_.load(std::memory_order_relaxed);
+            if (policy_window != nullptr && foreground == policy_window &&
+                instance_->policy_capture_.load(std::memory_order_relaxed)) {
+                switch (wparam) {
+                case WM_LBUTTONDOWN:
+                case WM_RBUTTONDOWN:
+                case WM_MBUTTONDOWN:
+                case WM_XBUTTONDOWN:
+                    PostMessageW(instance_->notify_window_, reset_message, 0, 0);
+                    break;
+                default:
+                    break;
+                }
             }
         }
     }

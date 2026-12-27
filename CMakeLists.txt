@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(Swaply VERSION 0.992.2 LANGUAGES CXX)
+project(Swaply VERSION 0.993.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -15,6 +15,9 @@ if(WIN32)
 add_executable(Swaply
     src/main.cpp
     src/config.cpp
+    src/json.cpp
+    src/rules.cpp
+    src/triggers.cpp
     src/hotkey.cpp
     src/hook_manager.cpp
     src/text_tracker.cpp
@@ -22,11 +25,17 @@ add_executable(Swaply
     src/layout_detector.cpp
     src/word_index.cpp
     src/utf8.cpp
+    src/app_profiles.cpp
+    src/window_context.cpp
+    src/password_guard.cpp
+    src/clipboard.cpp
     src/focus_guard.cpp
     src/input_sim.cpp
     src/updater.cpp
     src/tray_icon.cpp
     src/settings_dialog.cpp
+    src/rules_dialog.cpp
+    src/apps_dialog.cpp
     src/swaply.rc
 )
 
@@ -86,9 +95,15 @@ add_executable(swaply_tests
     src/layout_detector.cpp
     src/word_index.cpp
     src/utf8.cpp
+    src/json.cpp
+    src/rules.cpp
+    src/triggers.cpp
     src/hotkey.cpp
     src/text_tracker.cpp
     src/focus_guard.cpp
+    src/app_profiles.cpp
+    src/window_context.cpp
+    src/password_guard.cpp
 )
 
 target_include_directories(swaply_tests PRIVATE src)
@@ -100,7 +115,7 @@ target_compile_definitions(swaply_tests PRIVATE
     WINVER=0x0A00
     _WIN32_WINNT=0x0A00
 )
-target_link_libraries(swaply_tests PRIVATE user32)
+target_link_libraries(swaply_tests PRIVATE user32 ole32 oleaut32 uiautomationcore)
 
 add_custom_command(TARGET swaply_tests POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
@@ -138,6 +153,8 @@ add_executable(swaply-x11
     src/layout_detector.cpp
     src/word_index.cpp
     src/translator.cpp
+    src/rules.cpp
+    src/triggers.cpp
 )
 
 target_include_directories(swaply-x11 PRIVATE

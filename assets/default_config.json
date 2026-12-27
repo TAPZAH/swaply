@@ -2,6 +2,10 @@
   "enabled": true,
   "auto_switch": true,
   "ignore_password_fields": true,
+  "ignore_password_like_tokens": true,
+  "fix_two_upper_letters": true,
+  "fix_inverted_case": true,
+  "dont_convert_capitals": true,
   "min_word_length": 3,
   "convert_word_hotkey": "Pause",
   "convert_selection_hotkey": "Ctrl+Pause",
@@ -10,12 +14,19 @@
   "start_with_windows": false,
   "check_updates": true,
   "keep_after_enter_tab": false,
+  "selection_mode": "auto",
+  "clipboard_timeout_ms": 500,
+  "clipboard_restore_delay_ms": 80,
   "excluded_processes": [
     "keepass.exe",
     "keepassxc.exe",
     "1password.exe"
   ],
+  "excluded_titles": [],
+  "excluded_folders": [],
   "extra_en": [],
   "extra_ru": [],
-  "exceptions": []
+  "exceptions": [],
+  "rules": [],
+  "app_profiles": []
 }

@@ -3,3 +3,7 @@ https://github.com/hermitdave/FrequencyWords
 Content license: CC-BY-SA-4.0
 Source corpus: OpenSubtitles 2018 (OPUS)
 Top 30,000 alphabetic tokens per language, used for layout detection.
+
+Early-trigger lists (triggers-en.txt, triggers-ru.txt) are generated only from
+these word lists by tools/gen_triggers.py and are distributed under the same
+CC-BY-SA-4.0 terms.

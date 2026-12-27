@@ -22,6 +22,8 @@ public:
         bool alt = false;
         bool win = false;
         bool caps = false;
+        bool hotkeys_allowed = true;
+        bool auto_switch_allowed = true;
     };
 
     explicit HookManager(HWND notify_window);
@@ -33,9 +35,14 @@ public:
     HookManager& operator=(HookManager&&) = delete;
 
     void uninstall() noexcept;
+    void suspend() noexcept;
+    [[nodiscard]] bool resume() noexcept;
+    [[nodiscard]] bool suspended() const noexcept;
     void set_enabled(bool enabled) noexcept;
     void set_eat_delimiters(bool eat) noexcept;
+    void set_policy(HWND window, bool capture, bool hotkeys, bool auto_switch) noexcept;
     void set_hotkeys(UINT convert_word, UINT convert_selection, UINT learn_word, UINT undo) noexcept;
+    void clear_queue() noexcept;
     void begin_drain() noexcept;
     [[nodiscard]] bool try_pop(KeyEvent& out);
     [[nodiscard]] bool has_pending_events() const;
@@ -44,6 +51,7 @@ private:
     static LRESULT CALLBACK keyboard_proc(int code, WPARAM wparam, LPARAM lparam);
     static LRESULT CALLBACK mouse_proc(int code, WPARAM wparam, LPARAM lparam);
 
+    void install_hooks();
     void enqueue(const KeyEvent& event);
     [[nodiscard]] bool matches_hotkey(const KeyEvent& event) const noexcept;
     static KeyEvent snapshot(WPARAM wparam, const KBDLLHOOKSTRUCT& info) noexcept;
@@ -55,6 +63,10 @@ private:
     HHOOK mouse_hook_ = nullptr;
     std::atomic<bool> enabled_{true};
     std::atomic<bool> eat_delimiters_{true};
+    std::atomic<HWND> policy_window_{nullptr};
+    std::atomic<bool> policy_capture_{false};
+    std::atomic<bool> policy_hotkeys_{false};
+    std::atomic<bool> policy_auto_switch_{false};
     std::atomic<UINT> convert_hotkey_{0};
     std::atomic<UINT> selection_hotkey_{0};
     std::atomic<UINT> learn_hotkey_{0};

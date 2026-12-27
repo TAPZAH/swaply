@@ -166,7 +166,10 @@ Translator::Layout Translator::opposite(Layout layout) noexcept {
     return layout == Layout::Ru ? Layout::En : Layout::Ru;
 }
 
-std::optional<Translator::PhysicalKey> Translator::key_from_char(wchar_t ch, Layout layout) noexcept {
+std::optional<Translator::PhysicalKey> Translator::key_from_char(
+    wchar_t ch,
+    Layout layout,
+    bool caps_lock_on) noexcept {
     if (layout == Layout::Other) {
         layout = infer_layout(std::wstring_view(&ch, 1));
         if (layout == Layout::Other) {
@@ -177,17 +180,21 @@ std::optional<Translator::PhysicalKey> Translator::key_from_char(wchar_t ch, Lay
     for (const auto& key : kKeys) {
         if (layout == Layout::Ru) {
             if (key.ru == ch) {
-                return PhysicalKey{key.vk, false};
+                const bool shift = key.caps_sensitive && caps_lock_on;
+                return PhysicalKey{key.vk, shift};
             }
             if (key.ru_shift == ch) {
-                return PhysicalKey{key.vk, true};
+                const bool shift = !(key.caps_sensitive && caps_lock_on);
+                return PhysicalKey{key.vk, shift};
             }
         } else {
             if (key.en == ch) {
-                return PhysicalKey{key.vk, false};
+                const bool shift = key.caps_sensitive && caps_lock_on;
+                return PhysicalKey{key.vk, shift};
             }
             if (key.en_shift == ch) {
-                return PhysicalKey{key.vk, true};
+                const bool shift = !(key.caps_sensitive && caps_lock_on);
+                return PhysicalKey{key.vk, shift};
             }
         }
     }

@@ -1,13 +1,19 @@
 #include "input_sim.h"
 
+#include "clipboard.h"
+#include "injection_marker.h"
+#include "message_pump.h"
+
 #include <Windows.h>
 #include <objbase.h>
 #include <ole2.h>
 #include <UIAutomation.h>
 
 #include <array>
+#include <chrono>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -69,6 +75,7 @@ void append_key_event(std::vector<INPUT>& inputs, WORD vk, bool down) {
     input.ki.wVk = vk;
     input.ki.wScan = static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
     input.ki.dwFlags = (down ? 0 : KEYEVENTF_KEYUP) | (is_extended_key(vk) ? KEYEVENTF_EXTENDEDKEY : 0);
+    input.ki.dwExtraInfo = kSwaplyInjectionMarker;
     inputs.push_back(input);
 }
 
@@ -169,10 +176,18 @@ void release_held_modifiers() {
                &ignored) != 0;
 }
 
-[[nodiscard]] bool append_text_keys(std::vector<INPUT>& inputs, std::wstring_view text, Translator::Layout layout) {
+[[nodiscard]] bool caps_lock_on() noexcept {
+    return (GetKeyState(VK_CAPITAL) & 1) != 0;
+}
+
+[[nodiscard]] bool append_text_keys(
+    std::vector<INPUT>& inputs,
+    std::wstring_view text,
+    Translator::Layout layout,
+    bool caps_on) {
     inputs.reserve(inputs.size() + text.size() * 6);
     for (const wchar_t ch : text) {
-        const auto key = Translator::key_from_char(ch, layout);
+        const auto key = Translator::key_from_char(ch, layout, caps_on);
         if (!key.has_value()) {
             return false;
         }
@@ -323,10 +338,11 @@ bool InputSimulator::replace_text(
 
     std::vector<INPUT> inputs;
     inputs.reserve(delete_count * 2 + text.size() * 6 + 2);
+    const bool caps_on = caps_lock_on();
     for (std::size_t i = 0; i < delete_count; ++i) {
         append_key(inputs, VK_BACK);
     }
-    if (!append_text_keys(inputs, text, type_layout)) {
+    if (!append_text_keys(inputs, text, type_layout, caps_on)) {
         return false;
     }
     if (trailing_vk != 0) {
@@ -340,40 +356,145 @@ bool InputSimulator::replace_text(
     return target == GetForegroundWindow();
 }
 
-bool InputSimulator::convert_selection() {
+[[nodiscard]] bool send_control_key(WORD key) {
+    std::vector<INPUT> inputs;
+    inputs.reserve(4);
+    append_key_event(inputs, VK_CONTROL, true);
+    append_key_event(inputs, key, true);
+    append_key_event(inputs, key, false);
+    append_key_event(inputs, VK_CONTROL, false);
+    return send_inputs(inputs);
+}
+
+[[nodiscard]] bool uia_can_be_used(SelectionOptions options) {
+    return options.mode != SelectionMode::Clipboard;
+}
+
+enum class UiaReplaceResult {
+    Success,
+    NotAvailable,
+    Attempted,
+};
+
+[[nodiscard]] UiaReplaceResult replace_selection_with_uia(
+    HWND target,
+    std::wstring_view selected,
+    std::wstring_view converted) {
+    const auto source = Translator::infer_layout(selected);
+    const auto target_layout = Translator::opposite(source);
+
+    std::vector<INPUT> inputs;
+    inputs.reserve(1 + converted.size() * 6);
+    append_key(inputs, VK_DELETE);
+    if (!append_text_keys(inputs, converted, target_layout, caps_lock_on())) {
+        return UiaReplaceResult::NotAvailable;
+    }
+
+    release_held_modifiers();
+    if (!switch_layout(target, target_layout)) {
+        return UiaReplaceResult::NotAvailable;
+    }
+    if (target != GetForegroundWindow()) {
+        return UiaReplaceResult::Attempted;
+    }
+    if (!send_inputs(inputs)) {
+        return UiaReplaceResult::Attempted;
+    }
+    static_cast<void>(wait_for_target(target));
+    if (target != GetForegroundWindow()) {
+        return UiaReplaceResult::Attempted;
+    }
+    return UiaReplaceResult::Success;
+}
+
+[[nodiscard]] bool replace_selection_with_clipboard(
+    HWND target,
+    const SelectionOptions& options) {
+    if (target == nullptr || target != GetForegroundWindow()) {
+        return false;
+    }
+    const unsigned timeout_ms = options.clipboard_timeout_ms;
+    ClipboardSnapshot snapshot;
+    if (!Clipboard::save(snapshot, timeout_ms)) {
+        return false;
+    }
+
+    const auto restore_snapshot = [&]() {
+        static_cast<void>(Clipboard::restore(snapshot, timeout_ms));
+    };
+
+    release_held_modifiers();
+    const DWORD sequence_before = GetClipboardSequenceNumber();
+    if (!send_control_key('C')) {
+        return false;
+    }
+
+    std::wstring selected;
+    if (!Clipboard::wait_for_unicode_text(sequence_before, timeout_ms, selected)) {
+        restore_snapshot();
+        return false;
+    }
+
+    const std::wstring converted = Translator::convert(selected);
+    if (converted.empty() || converted == selected) {
+        restore_snapshot();
+        return false;
+    }
+    if (target != GetForegroundWindow()) {
+        restore_snapshot();
+        return false;
+    }
+    if (!Clipboard::set_unicode_text(converted, timeout_ms)) {
+        restore_snapshot();
+        return false;
+    }
+    if (target != GetForegroundWindow()) {
+        restore_snapshot();
+        return false;
+    }
+
+    release_held_modifiers();
+    if (!send_control_key('V')) {
+        restore_snapshot();
+        return false;
+    }
+    // Pump the queue while the target processes Ctrl+V and before the
+    // clipboard is restored: low-level hook callbacks and the target's
+    // clipboard consumer both need the message loop to keep running.
+    pump_thread_messages_for(options.clipboard_restore_delay_ms > 0
+                                  ? options.clipboard_restore_delay_ms
+                                  : 30u);
+    restore_snapshot();
+    static_cast<void>(wait_for_target(target));
+    return target == GetForegroundWindow();
+}
+
+bool InputSimulator::convert_selection(const SelectionOptions& options) {
     const HWND target = GetForegroundWindow();
     if (target == nullptr) {
         return false;
     }
 
-    const auto selected = focused_selection_text();
-    if (!selected.has_value()) {
-        return false;
+    if (uia_can_be_used(options)) {
+        const auto selected = focused_selection_text();
+        if (selected.has_value()) {
+            const std::wstring converted = Translator::convert(*selected);
+            if (converted.empty() || converted == *selected) {
+                return false;
+            }
+            const UiaReplaceResult result = replace_selection_with_uia(target, *selected, converted);
+            if (result == UiaReplaceResult::Success) {
+                return true;
+            }
+            if (options.mode == SelectionMode::Uia || result == UiaReplaceResult::Attempted) {
+                return false;
+            }
+        } else if (options.mode == SelectionMode::Uia) {
+            return false;
+        }
     }
 
-    const std::wstring converted = Translator::convert(*selected);
-    if (converted.empty() || converted == *selected) {
-        return false;
-    }
-
-    const auto source = Translator::infer_layout(*selected);
-    const auto target_layout = Translator::opposite(source);
-
-    release_held_modifiers();
-    if (!switch_layout(target, target_layout)) {
-        return false;
-    }
-
-    std::vector<INPUT> inputs;
-    append_key(inputs, VK_DELETE);
-    if (!append_text_keys(inputs, converted, target_layout)) {
-        return false;
-    }
-    if (!send_inputs(inputs)) {
-        return false;
-    }
-    static_cast<void>(wait_for_target(target));
-    return target == GetForegroundWindow();
+    return replace_selection_with_clipboard(target, options);
 }
 
 bool InputSimulator::activate_layout(Translator::Layout layout) {

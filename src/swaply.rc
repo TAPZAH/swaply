@@ -42,7 +42,7 @@ CAPTION "О программе"
 FONT 9, "Segoe UI", 400, 0, 0x1
 BEGIN
     ICON IDI_APPICON, -1, 12, 12, 20, 20
-    LTEXT "Swaply 0.992.2 beta", -1, 44, 12, 220, 12
+    LTEXT "Swaply 0.993 beta", -1, 44, 12, 220, 12
     LTEXT "Автор: Tap3ah", -1, 44, 26, 220, 10
     LTEXT "Автоматический переключатель раскладки EN/RU для Windows.", -1, 12, 48, 256, 18
     LTEXT "Лицензия: GNU GPL версии 3 или более поздней", -1, 12, 70, 256, 10
@@ -51,63 +51,140 @@ BEGIN
     DEFPUSHBUTTON "ОК", IDOK, 218, 126, 50, 14
 END
 
-IDD_SETTINGS DIALOGEX 0, 0, 360, 386
+IDD_SETTINGS DIALOGEX 0, 0, 380, 478
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Параметры Swaply"
 FONT 9, "Segoe UI", 400, 0, 0x1
 BEGIN
-    AUTOCHECKBOX "Включено", IDC_CHK_ENABLED, 12, 10, 160, 12
-    AUTOCHECKBOX "Проверять обновления", IDC_CHK_UPDATES, 185, 10, 165, 12
+    AUTOCHECKBOX "Включено", IDC_CHK_ENABLED, 12, 10, 150, 12
+    AUTOCHECKBOX "Проверять обновления", IDC_CHK_UPDATES, 200, 10, 160, 12
     AUTOCHECKBOX "Автопереключение раскладки", IDC_CHK_AUTO, 12, 24, 200, 12
-    AUTOCHECKBOX "Игнорировать поля пароля", IDC_CHK_PASSWORD, 12, 38, 200, 12
-    AUTOCHECKBOX "Запускать вместе с Windows", IDC_CHK_AUTOSTART, 12, 52, 200, 12
+    AUTOCHECKBOX "Игнорировать поля пароля", IDC_CHK_PASSWORD, 12, 38, 180, 12
+    AUTOCHECKBOX "Не трогать строки, похожие на пароли", IDC_CHK_PASSWORD_HEURISTIC, 12, 52, 260, 12
+    AUTOCHECKBOX "Запускать вместе с Windows", IDC_CHK_AUTOSTART, 12, 66, 200, 12
 
-    LTEXT "Минимальная длина слова:", -1, 12, 72, 140, 10
-    EDITTEXT IDC_EDIT_MINLEN, 156, 70, 28, 12, ES_NUMBER | ES_AUTOHSCROLL
+    LTEXT "Минимальная длина слова:", -1, 12, 86, 140, 10
+    EDITTEXT IDC_EDIT_MINLEN, 156, 84, 28, 12, ES_NUMBER | ES_AUTOHSCROLL
 
-    GROUPBOX "Горячие клавиши", -1, 8, 88, 344, 96
-    LTEXT "Ctrl", -1, 148, 98, 22, 8
-    LTEXT "Alt", -1, 176, 98, 20, 8
-    LTEXT "Shift", -1, 202, 98, 28, 8
-    LTEXT "Клавиша", -1, 248, 98, 50, 8
+    GROUPBOX "Исправление регистра", -1, 8, 104, 364, 50
+    AUTOCHECKBOX "Исправлять ПРивет → Привет", IDC_CHK_FIX_TWO, 16, 118, 165, 12
+    AUTOCHECKBOX "Исправлять пРИВЕТ → привет", IDC_CHK_FIX_INVERTED, 16, 132, 165, 12
+    AUTOCHECKBOX "Не трогать АББРЕВИАТУРЫ (ALL CAPS)", IDC_CHK_DONT_CAPS, 190, 118, 174, 12
 
-    LTEXT "Конвертировать слово:", -1, 16, 112, 128, 10
-    AUTOCHECKBOX "", IDC_CHK_CONVERT_CTRL, 150, 110, 18, 12
-    AUTOCHECKBOX "", IDC_CHK_CONVERT_ALT, 178, 110, 18, 12
-    AUTOCHECKBOX "", IDC_CHK_CONVERT_SHIFT, 206, 110, 18, 12
-    COMBOBOX IDC_CMB_CONVERT, 236, 108, 108, 140, CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP
+    GROUPBOX "Конвертация выделенного текста", -1, 8, 160, 364, 58
+    LTEXT "Способ:", -1, 16, 174, 60, 10
+    COMBOBOX IDC_CMB_SELECTION, 80, 172, 150, 90, CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP
+    LTEXT "Таймаут, мс:", -1, 16, 193, 65, 10
+    EDITTEXT IDC_EDIT_CLIPBOARD_TIMEOUT, 84, 191, 40, 12, ES_NUMBER | ES_AUTOHSCROLL
+    LTEXT "Пауза перед возвратом буфера, мс:", -1, 140, 193, 150, 10
+    EDITTEXT IDC_EDIT_CLIPBOARD_DELAY, 296, 191, 40, 12, ES_NUMBER | ES_AUTOHSCROLL
 
-    LTEXT "Конвертировать выделение:", -1, 16, 128, 128, 10
-    AUTOCHECKBOX "", IDC_CHK_SEL_CTRL, 150, 126, 18, 12
-    AUTOCHECKBOX "", IDC_CHK_SEL_ALT, 178, 126, 18, 12
-    AUTOCHECKBOX "", IDC_CHK_SEL_SHIFT, 206, 126, 18, 12
-    COMBOBOX IDC_CMB_SEL, 236, 124, 108, 140, CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP
+    GROUPBOX "Горячие клавиши", -1, 8, 224, 364, 96
+    LTEXT "Ctrl", -1, 148, 234, 22, 8
+    LTEXT "Alt", -1, 176, 234, 20, 8
+    LTEXT "Shift", -1, 202, 234, 28, 8
+    LTEXT "Клавиша", -1, 248, 234, 50, 8
 
-    LTEXT "Добавить в словарь:", -1, 16, 144, 128, 10
-    AUTOCHECKBOX "", IDC_CHK_LEARN_CTRL, 150, 142, 18, 12
-    AUTOCHECKBOX "", IDC_CHK_LEARN_ALT, 178, 142, 18, 12
-    AUTOCHECKBOX "", IDC_CHK_LEARN_SHIFT, 206, 142, 18, 12
-    COMBOBOX IDC_CMB_LEARN, 236, 140, 108, 140, CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP
+    LTEXT "Конвертировать слово:", -1, 16, 248, 128, 10
+    AUTOCHECKBOX "", IDC_CHK_CONVERT_CTRL, 150, 246, 18, 12
+    AUTOCHECKBOX "", IDC_CHK_CONVERT_ALT, 178, 246, 18, 12
+    AUTOCHECKBOX "", IDC_CHK_CONVERT_SHIFT, 206, 246, 18, 12
+    COMBOBOX IDC_CMB_CONVERT, 236, 244, 108, 140, CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP
 
-    LTEXT "Отменить конвертацию:", -1, 16, 160, 128, 10
-    AUTOCHECKBOX "", IDC_CHK_UNDO_CTRL, 150, 158, 18, 12
-    AUTOCHECKBOX "", IDC_CHK_UNDO_ALT, 178, 158, 18, 12
-    AUTOCHECKBOX "", IDC_CHK_UNDO_SHIFT, 206, 158, 18, 12
-    COMBOBOX IDC_CMB_UNDO, 236, 156, 108, 140, CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP
+    LTEXT "Конвертировать выделение:", -1, 16, 264, 128, 10
+    AUTOCHECKBOX "", IDC_CHK_SEL_CTRL, 150, 262, 18, 12
+    AUTOCHECKBOX "", IDC_CHK_SEL_ALT, 178, 262, 18, 12
+    AUTOCHECKBOX "", IDC_CHK_SEL_SHIFT, 206, 262, 18, 12
+    COMBOBOX IDC_CMB_SEL, 236, 260, 108, 140, CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP
 
-    LTEXT "Исключённые процессы (по одному в строке):", -1, 12, 192, 280, 10
-    EDITTEXT IDC_EDIT_EXCLUDED, 12, 204, 336, 28, ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP
+    LTEXT "Добавить в словарь:", -1, 16, 280, 128, 10
+    AUTOCHECKBOX "", IDC_CHK_LEARN_CTRL, 150, 278, 18, 12
+    AUTOCHECKBOX "", IDC_CHK_LEARN_ALT, 178, 278, 18, 12
+    AUTOCHECKBOX "", IDC_CHK_LEARN_SHIFT, 206, 278, 18, 12
+    COMBOBOX IDC_CMB_LEARN, 236, 276, 108, 140, CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP
 
-    LTEXT "Английский словарь:", -1, 12, 238, 160, 10
-    EDITTEXT IDC_EDIT_EXTRA_EN, 12, 250, 164, 36, ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP
-    LTEXT "Русский словарь:", -1, 184, 238, 160, 10
-    EDITTEXT IDC_EDIT_EXTRA_RU, 184, 250, 164, 36, ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP
+    LTEXT "Отменить конвертацию:", -1, 16, 296, 128, 10
+    AUTOCHECKBOX "", IDC_CHK_UNDO_CTRL, 150, 294, 18, 12
+    AUTOCHECKBOX "", IDC_CHK_UNDO_ALT, 178, 294, 18, 12
+    AUTOCHECKBOX "", IDC_CHK_UNDO_SHIFT, 206, 294, 18, 12
+    COMBOBOX IDC_CMB_UNDO, 236, 292, 108, 140, CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP
 
-    LTEXT "Словарь исключений (не переключать эти слова):", -1, 12, 292, 300, 10
-    EDITTEXT IDC_EDIT_EXCEPTIONS, 12, 304, 336, 36, ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP
-    LTEXT "Встроенные правила xneur: http, ftp, www, IP, MAC, .рф, частицы а/в/и/к/ну/о/у/я.", -1, 12, 344, 336, 10
+    PUSHBUTTON "Правила...", IDC_BTN_RULES, 12, 328, 80, 16
+    PUSHBUTTON "Приложения...", IDC_BTN_APPS, 100, 328, 80, 16
+    LTEXT "Правила и профили хранятся в config.json; редакторы открывают отдельные списки.", -1, 190, 331, 182, 18
 
-    LTEXT "Swaply 0.992.2 beta · автор Tap3ah · GNU GPL v3+", -1, 12, 366, 230, 10
-    DEFPUSHBUTTON "ОК", IDOK, 248, 364, 50, 14
-    PUSHBUTTON "Отмена", IDCANCEL, 302, 364, 50, 14
+    LTEXT "Английский словарь:", -1, 12, 354, 160, 10
+    EDITTEXT IDC_EDIT_EXTRA_EN, 12, 366, 168, 36, ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP
+    LTEXT "Русский словарь:", -1, 196, 354, 160, 10
+    EDITTEXT IDC_EDIT_EXTRA_RU, 196, 366, 172, 36, ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP
+
+    LTEXT "Словарь исключений (не переключать эти слова):", -1, 12, 408, 300, 10
+    EDITTEXT IDC_EDIT_EXCEPTIONS, 12, 420, 356, 32, ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP
+
+    LTEXT "Swaply 0.993 beta · автор Tap3ah · GNU GPL v3+", -1, 12, 456, 230, 10
+    DEFPUSHBUTTON "ОК", IDOK, 260, 454, 50, 14
+    PUSHBUTTON "Отмена", IDCANCEL, 318, 454, 50, 14
+END
+
+IDD_RULES DIALOGEX 0, 0, 430, 310
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Правила обработки слов"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT "Формат строки: <приоритет> <keep|convert> <exact|prefix|contains> <ci|cs> <token|parts> <шаблон>.\r\nПример: 100 keep exact ci token MyBrand. Строки с # — комментарии. Выше приоритет — раньше правило.", -1, 8, 8, 414, 26
+    EDITTEXT IDC_EDIT_RULES, 8, 38, 414, 238, ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | ES_AUTOHSCROLL | WS_VSCROLL | WS_HSCROLL | WS_TABSTOP
+    DEFPUSHBUTTON "ОК", IDOK, 310, 286, 50, 14
+    PUSHBUTTON "Отмена", IDCANCEL, 368, 286, 50, 14
+END
+
+IDD_APPS DIALOGEX 0, 0, 460, 440
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Приложения, исключения и профили"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    GROUPBOX "Полностью отключить Swaply (программы, заголовки, папки)", -1, 8, 8, 444, 150
+    LTEXT "Процессы (exe, по одному в строке, поддерживаются маски * и ?):", -1, 16, 22, 420, 10
+    EDITTEXT IDC_EDIT_EXCLUDED_PROCESSES, 16, 34, 428, 28, ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP
+    LTEXT "Заголовки окон (подстрока, по одному в строке):", -1, 16, 68, 420, 10
+    EDITTEXT IDC_EDIT_EXCLUDED_TITLES, 16, 80, 428, 24, ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP
+    LTEXT "Папки (полный путь к каталогу программы):", -1, 16, 110, 420, 10
+    EDITTEXT IDC_EDIT_EXCLUDED_FOLDERS, 16, 122, 428, 26, ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP
+
+    GROUPBOX "Профили приложений (первый подходящий профиль)", -1, 8, 166, 444, 228
+    CONTROL "", IDC_LIST_PROFILES, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP, 16, 180, 428, 160
+    PUSHBUTTON "Добавить...", IDC_BTN_PROFILE_ADD, 16, 348, 70, 16
+    PUSHBUTTON "Изменить...", IDC_BTN_PROFILE_EDIT, 92, 348, 70, 16
+    PUSHBUTTON "Удалить", IDC_BTN_PROFILE_DELETE, 168, 348, 60, 16
+    LTEXT "В профиле условия из разных полей объединяются через И, значения внутри одного поля — через ИЛИ.", -1, 16, 372, 428, 18
+    DEFPUSHBUTTON "ОК", IDOK, 340, 410, 50, 14
+    PUSHBUTTON "Отмена", IDCANCEL, 398, 410, 50, 14
+END
+
+IDD_PROFILE DIALOGEX 0, 0, 420, 344
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Профиль приложения"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT "Название:", -1, 12, 14, 55, 10
+    EDITTEXT IDC_EDIT_PROFILE_NAME, 72, 12, 336, 12, ES_AUTOHSCROLL
+    AUTOCHECKBOX "Автопереключение", IDC_CHK_PROFILE_AUTO, 12, 32, 130, 12
+    AUTOCHECKBOX "Ручные хоткеи", IDC_CHK_PROFILE_HOTKEYS, 150, 32, 110, 12
+    AUTOCHECKBOX "Полный unhook", IDC_CHK_PROFILE_UNHOOK, 270, 32, 130, 12
+
+    LTEXT "Процессы (exe, по одному в строке, маски * и ?):", -1, 12, 54, 390, 10
+    EDITTEXT IDC_EDIT_PROFILE_PROCESSES, 12, 66, 396, 36, ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP
+    LTEXT "Заголовки (подстрока, по одному в строке):", -1, 12, 108, 390, 10
+    EDITTEXT IDC_EDIT_PROFILE_TITLES, 12, 120, 396, 24, ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP
+    LTEXT "Папки (полный путь к каталогу):", -1, 12, 150, 390, 10
+    EDITTEXT IDC_EDIT_PROFILE_FOLDERS, 12, 162, 396, 32, ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP
+
+    LTEXT "Способ конвертации выделения:", -1, 12, 204, 170, 10
+    COMBOBOX IDC_CMB_PROFILE_SELECTION, 190, 202, 150, 90, CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP
+    LTEXT "Таймаут буфера, мс (0 = глобальный):", -1, 12, 224, 180, 10
+    EDITTEXT IDC_EDIT_PROFILE_TIMEOUT, 196, 222, 40, 12, ES_NUMBER | ES_AUTOHSCROLL
+    LTEXT "Пауза возврата буфера, мс (0 = глобальная):", -1, 12, 242, 200, 10
+    EDITTEXT IDC_EDIT_PROFILE_DELAY, 216, 240, 40, 12, ES_NUMBER | ES_AUTOHSCROLL
+    LTEXT "Пустое поле выбирает глобальную настройку. Полный unhook снимает хуки, пока окно приложения на переднем плане.", -1, 12, 264, 396, 24
+    DEFPUSHBUTTON "ОК", IDOK, 300, 316, 50, 14
+    PUSHBUTTON "Отмена", IDCANCEL, 358, 316, 50, 14
 END

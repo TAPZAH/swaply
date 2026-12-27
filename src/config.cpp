@@ -1,7 +1,10 @@
 #include "config.h"
 
-#include <cctype>
-#include <sstream>
+#include "json.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <string_view>
 
 namespace {
@@ -35,7 +38,7 @@ constexpr wchar_t kLegacyRunValue[] = L"wxneur";
     }
 
     LARGE_INTEGER size{};
-    if (!GetFileSizeEx(file, &size) || size.QuadPart <= 0 || size.QuadPart > 256 * 1024) {
+    if (!GetFileSizeEx(file, &size) || size.QuadPart <= 0 || size.QuadPart > 1024 * 1024) {
         CloseHandle(file);
         return {};
     }
@@ -87,286 +90,281 @@ constexpr wchar_t kLegacyRunValue[] = L"wxneur";
     return true;
 }
 
-void skip_ws(std::string_view text, std::size_t& i) {
-    while (i < text.size() && std::isspace(static_cast<unsigned char>(text[i]))) {
-        ++i;
+[[nodiscard]] std::string lower_ascii(std::string text) {
+    for (char& ch : text) {
+        if (ch >= 'A' && ch <= 'Z') {
+            ch = static_cast<char>(ch - 'A' + 'a');
+        }
     }
+    return text;
 }
 
-[[nodiscard]] bool parse_string(std::string_view text, std::size_t& i, std::string& value) {
-    skip_ws(text, i);
-    if (i >= text.size() || text[i] != '"') {
+bool read_bool(const JsonValue& object, const char* key, bool& out) {
+    const JsonValue* value = object.find(key);
+    if (value == nullptr || !value->is_bool()) {
         return false;
     }
-    ++i;
-
-    value.clear();
-    while (i < text.size() && text[i] != '"') {
-        if (text[i] == '\\' && i + 1 < text.size()) {
-            ++i;
-        }
-        value.push_back(text[i]);
-        ++i;
-    }
-    if (i >= text.size()) {
-        return false;
-    }
-    ++i;
+    out = value->as_bool();
     return true;
 }
 
-[[nodiscard]] bool parse_bool(std::string_view text, std::size_t& i, bool& value) {
-    skip_ws(text, i);
-    if (text.substr(i, 4) == "true") {
-        i += 4;
-        value = true;
+bool read_int(const JsonValue& object, const char* key, long long min_value, long long max_value, long long& out) {
+    const JsonValue* value = object.find(key);
+    if (value == nullptr || !value->is_number()) {
+        return false;
+    }
+    const long long parsed = value->as_int(min_value - 1);
+    if (parsed < min_value || parsed > max_value) {
+        return false;
+    }
+    out = parsed;
+    return true;
+}
+
+bool read_string(const JsonValue& object, const char* key, std::string& out) {
+    const JsonValue* value = object.find(key);
+    if (value == nullptr || !value->is_string()) {
+        return false;
+    }
+    out = value->as_string();
+    return true;
+}
+
+bool read_string_array(const JsonValue& object, const char* key, std::vector<std::string>& out) {
+    const JsonValue* value = object.find(key);
+    if (value == nullptr || !value->is_array()) {
+        return false;
+    }
+    std::vector<std::string> parsed;
+    for (const auto& item : value->as_array()) {
+        if (item.is_string() && !item.as_string().empty()) {
+            parsed.push_back(item.as_string());
+        }
+    }
+    out = std::move(parsed);
+    return true;
+}
+
+[[nodiscard]] bool parse_selection_mode(std::string text, SelectionMode& out) {
+    text = lower_ascii(std::move(text));
+    if (text == "auto") {
+        out = SelectionMode::Auto;
         return true;
     }
-    if (text.substr(i, 5) == "false") {
-        i += 5;
-        value = false;
+    if (text == "uia") {
+        out = SelectionMode::Uia;
+        return true;
+    }
+    if (text == "clipboard") {
+        out = SelectionMode::Clipboard;
         return true;
     }
     return false;
 }
 
-[[nodiscard]] bool parse_size(std::string_view text, std::size_t& i, std::size_t& value) {
-    skip_ws(text, i);
-    if (i >= text.size() || !std::isdigit(static_cast<unsigned char>(text[i]))) {
-        return false;
+[[nodiscard]] const char* selection_mode_name(SelectionMode mode) {
+    switch (mode) {
+    case SelectionMode::Auto:
+        return "auto";
+    case SelectionMode::Uia:
+        return "uia";
+    case SelectionMode::Clipboard:
+        return "clipboard";
     }
-
-    std::size_t parsed = 0;
-    while (i < text.size() && std::isdigit(static_cast<unsigned char>(text[i]))) {
-        parsed = parsed * 10 + static_cast<std::size_t>(text[i] - '0');
-        ++i;
-    }
-    value = parsed;
-    return true;
+    return "auto";
 }
 
-void skip_value(std::string_view text, std::size_t& i) {
-    skip_ws(text, i);
-    if (i >= text.size()) {
-        return;
-    }
-
-    if (text[i] == '"') {
-        std::string unused;
-        static_cast<void>(parse_string(text, i, unused));
-        return;
-    }
-
-    if (text[i] == '{' || text[i] == '[') {
-        const char open = text[i];
-        const char close = (open == '{') ? '}' : ']';
-        int depth = 1;
-        ++i;
-        while (i < text.size() && depth > 0) {
-            if (text[i] == '"') {
-                std::string unused;
-                static_cast<void>(parse_string(text, i, unused));
-                continue;
-            }
-            if (text[i] == open) {
-                ++depth;
-            } else if (text[i] == close) {
-                --depth;
-            }
-            ++i;
-        }
-        return;
-    }
-
-    while (i < text.size() && text[i] != ',' && text[i] != '}' && text[i] != ']') {
-        ++i;
-    }
-}
-
-[[nodiscard]] bool parse_string_array(std::string_view text, std::size_t& i, std::vector<std::string>& values) {
-    skip_ws(text, i);
-    if (i >= text.size() || text[i] != '[') {
-        return false;
-    }
-    ++i;
-    values.clear();
-
-    while (i < text.size()) {
-        skip_ws(text, i);
-        if (i < text.size() && text[i] == ']') {
-            ++i;
-            return true;
-        }
-
-        std::string item;
-        if (!parse_string(text, i, item)) {
-            skip_value(text, i);
-        } else if (!item.empty()) {
-            values.push_back(std::move(item));
-        }
-
-        skip_ws(text, i);
-        if (i < text.size() && text[i] == ',') {
-            ++i;
-        }
-    }
-    return false;
-}
-
-void apply_field(AppConfig& config, const std::string& key, std::string_view text, std::size_t& i) {
-    if (key == "enabled") {
-        static_cast<void>(parse_bool(text, i, config.enabled));
-        return;
-    }
-    if (key == "auto_switch") {
-        static_cast<void>(parse_bool(text, i, config.auto_switch));
-        return;
-    }
-    if (key == "ignore_password_fields") {
-        static_cast<void>(parse_bool(text, i, config.ignore_password_fields));
-        return;
-    }
-    if (key == "start_with_windows") {
-        static_cast<void>(parse_bool(text, i, config.start_with_windows));
-        return;
-    }
-    if (key == "check_updates") {
-        static_cast<void>(parse_bool(text, i, config.check_updates));
-        return;
-    }
-    if (key == "keep_after_enter_tab") {
-        static_cast<void>(parse_bool(text, i, config.keep_after_enter_tab));
-        return;
-    }
-    if (key == "min_word_length") {
-        std::size_t value = config.min_word_length;
-        if (parse_size(text, i, value) && value >= 2 && value <= 32) {
-            config.min_word_length = value;
-        }
-        return;
-    }
-    if (key == "convert_hotkey") {
-        std::string value;
-        if (parse_string(text, i, value) && !value.empty()) {
-            Hotkey parsed = Hotkey::parse(value);
-            if (parsed.vk != 0) {
-                config.convert_word = parsed;
-            }
-        }
-        return;
-    }
-    if (key == "convert_word_hotkey") {
-        std::string value;
-        if (parse_string(text, i, value) && !value.empty()) {
-            Hotkey parsed = Hotkey::parse(value);
-            if (parsed.vk != 0) {
-                config.convert_word = parsed;
-            }
-        }
-        return;
-    }
-    if (key == "convert_selection_hotkey") {
-        std::string value;
-        if (parse_string(text, i, value) && !value.empty()) {
-            Hotkey parsed = Hotkey::parse(value);
-            if (parsed.vk != 0) {
-                config.convert_selection = parsed;
-            }
-        }
-        return;
-    }
-    if (key == "learn_word_hotkey") {
-        std::string value;
-        if (parse_string(text, i, value) && !value.empty()) {
-            Hotkey parsed = Hotkey::parse(value);
-            if (parsed.vk != 0) {
-                config.learn_word = parsed;
-            }
-        }
-        return;
-    }
-    if (key == "undo_hotkey") {
-        std::string value;
-        if (parse_string(text, i, value) && !value.empty()) {
-            Hotkey parsed = Hotkey::parse(value);
-            if (parsed.vk != 0) {
-                config.undo_conversion = parsed;
-            }
-        }
-        return;
-    }
-    if (key == "excluded_processes") {
-        static_cast<void>(parse_string_array(text, i, config.excluded_processes));
-        return;
-    }
-    if (key == "extra_en") {
-        static_cast<void>(parse_string_array(text, i, config.extra_en));
-        return;
-    }
-    if (key == "extra_ru") {
-        static_cast<void>(parse_string_array(text, i, config.extra_ru));
-        return;
-    }
-    if (key == "exceptions") {
-        static_cast<void>(parse_string_array(text, i, config.exceptions));
-        return;
-    }
-
-    skip_value(text, i);
-}
-
-void parse_object(AppConfig& config, std::string_view text) {
-    std::size_t i = 0;
-    skip_ws(text, i);
-    if (i >= text.size() || text[i] != '{') {
-        return;
-    }
-    ++i;
-
-    while (i < text.size()) {
-        skip_ws(text, i);
-        if (i < text.size() && text[i] == '}') {
-            break;
-        }
-
-        std::string key;
-        if (!parse_string(text, i, key)) {
-            break;
-        }
-        skip_ws(text, i);
-        if (i >= text.size() || text[i] != ':') {
-            break;
-        }
-        ++i;
-        apply_field(config, key, text, i);
-        skip_ws(text, i);
-        if (i < text.size() && text[i] == ',') {
-            ++i;
+void read_hotkey(const JsonValue& root, const char* key, Hotkey& out) {
+    std::string text;
+    if (read_string(root, key, text) && !text.empty()) {
+        const Hotkey parsed = Hotkey::parse(text);
+        if (!parsed.empty()) {
+            out = parsed;
         }
     }
 }
 
-[[nodiscard]] std::string json_escape(std::string_view text) {
-    std::string out;
-    out.reserve(text.size());
-    for (const char ch : text) {
-        if (ch == '"' || ch == '\\') {
-            out.push_back('\\');
-        }
-        out.push_back(ch);
+void read_rules(const JsonValue& root, std::vector<Rule>& out) {
+    const JsonValue* rules = root.find("rules");
+    if (rules == nullptr || !rules->is_array()) {
+        return;
     }
-    return out;
+    std::vector<Rule> parsed;
+    for (const auto& item : rules->as_array()) {
+        if (!item.is_object()) {
+            continue;
+        }
+        Rule rule;
+        if (!read_string(item, "pattern", rule.pattern) || rule.pattern.empty()) {
+            continue;
+        }
+        std::string match;
+        if (read_string(item, "match", match)) {
+            match = lower_ascii(std::move(match));
+            if (match == "prefix") {
+                rule.match = RuleMatch::Prefix;
+            } else if (match == "contains") {
+                rule.match = RuleMatch::Contains;
+            } else {
+                rule.match = RuleMatch::Exact;
+            }
+        }
+        read_bool(item, "case_sensitive", rule.case_sensitive);
+        std::string action;
+        if (read_string(item, "action", action)) {
+            rule.action = lower_ascii(std::move(action)) == "convert" ? RuleAction::Convert : RuleAction::Keep;
+        }
+        long long priority = rule.priority;
+        if (read_int(item, "priority", -1000000, 1000000, priority)) {
+            rule.priority = static_cast<int>(priority);
+        }
+        read_bool(item, "after_hyphen", rule.after_hyphen);
+        parsed.push_back(std::move(rule));
+    }
+    out = std::move(parsed);
 }
 
-void write_string_array(std::ostringstream& ss, const char* key, const std::vector<std::string>& values) {
-    ss << "  \"" << key << "\": [";
-    for (std::size_t i = 0; i < values.size(); ++i) {
-        if (i != 0) {
-            ss << ", ";
-        }
-        ss << '"' << json_escape(values[i]) << '"';
+void read_profiles(const JsonValue& root, std::vector<AppProfile>& out) {
+    const JsonValue* profiles = root.find("app_profiles");
+    if (profiles == nullptr || !profiles->is_array()) {
+        return;
     }
-    ss << ']';
+    std::vector<AppProfile> parsed;
+    for (const auto& item : profiles->as_array()) {
+        if (!item.is_object()) {
+            continue;
+        }
+        AppProfile profile;
+        read_string(item, "name", profile.name);
+        read_string_array(item, "processes", profile.processes);
+        read_string_array(item, "titles", profile.titles);
+        read_string_array(item, "folders", profile.folders);
+        read_bool(item, "auto_switch", profile.auto_switch);
+        read_bool(item, "manual_hotkeys", profile.manual_hotkeys);
+        read_bool(item, "full_unhook", profile.full_unhook);
+        std::string selection;
+        if (read_string(item, "selection_mode", selection)) {
+            selection = lower_ascii(std::move(selection));
+            if (selection == "default" || selection.empty()) {
+                profile.selection_mode_inherit = true;
+            } else {
+                SelectionMode mode = SelectionMode::Auto;
+                if (parse_selection_mode(selection, mode)) {
+                    profile.selection_mode = mode;
+                    profile.selection_mode_inherit = false;
+                }
+            }
+        }
+        long long timeout = 0;
+        if (read_int(item, "clipboard_timeout_ms", 0, 60000, timeout)) {
+            profile.clipboard_timeout_ms = static_cast<unsigned>(timeout);
+        }
+        long long delay = 0;
+        if (read_int(item, "clipboard_restore_delay_ms", 0, 60000, delay)) {
+            profile.clipboard_restore_delay_ms = static_cast<unsigned>(delay);
+        }
+        if (profile.name.empty() && profile.processes.empty() && profile.titles.empty() &&
+            profile.folders.empty()) {
+            continue;
+        }
+        parsed.push_back(std::move(profile));
+    }
+    out = std::move(parsed);
+}
+
+void apply_json(AppConfig& config, const JsonValue& root) {
+    if (!root.is_object()) {
+        return;
+    }
+    read_bool(root, "enabled", config.enabled);
+    read_bool(root, "auto_switch", config.auto_switch);
+    read_bool(root, "ignore_password_fields", config.ignore_password_fields);
+    read_bool(root, "ignore_password_like_tokens", config.ignore_password_like_tokens);
+    read_bool(root, "fix_two_upper_letters", config.fix_two_upper_letters);
+    read_bool(root, "fix_inverted_case", config.fix_inverted_case);
+    read_bool(root, "dont_convert_capitals", config.dont_convert_capitals);
+    read_bool(root, "start_with_windows", config.start_with_windows);
+    read_bool(root, "check_updates", config.check_updates);
+    read_bool(root, "keep_after_enter_tab", config.keep_after_enter_tab);
+
+    long long value = 0;
+    if (read_int(root, "min_word_length", 2, 32, value)) {
+        config.min_word_length = static_cast<std::size_t>(value);
+    }
+    if (read_int(root, "clipboard_timeout_ms", 50, 60000, value)) {
+        config.clipboard_timeout_ms = static_cast<unsigned>(value);
+    }
+    if (read_int(root, "clipboard_restore_delay_ms", 0, 60000, value)) {
+        config.clipboard_restore_delay_ms = static_cast<unsigned>(value);
+    }
+    std::string selection;
+    if (read_string(root, "selection_mode", selection)) {
+        SelectionMode mode = SelectionMode::Auto;
+        if (parse_selection_mode(selection, mode)) {
+            config.selection_mode = mode;
+        }
+    }
+    read_hotkey(root, "convert_hotkey", config.convert_word);
+    read_hotkey(root, "convert_word_hotkey", config.convert_word);
+    read_hotkey(root, "convert_selection_hotkey", config.convert_selection);
+    read_hotkey(root, "learn_word_hotkey", config.learn_word);
+    read_hotkey(root, "undo_hotkey", config.undo_conversion);
+
+    read_string_array(root, "excluded_processes", config.excluded_processes);
+    read_string_array(root, "excluded_titles", config.excluded_titles);
+    read_string_array(root, "excluded_folders", config.excluded_folders);
+    read_string_array(root, "extra_en", config.extra_en);
+    read_string_array(root, "extra_ru", config.extra_ru);
+    read_string_array(root, "exceptions", config.exceptions);
+    read_rules(root, config.rules);
+    read_profiles(root, config.app_profiles);
+}
+
+JsonValue string_array_value(const std::vector<std::string>& values) {
+    JsonValue::Array array;
+    array.reserve(values.size());
+    for (const auto& item : values) {
+        array.emplace_back(item);
+    }
+    return JsonValue(std::move(array));
+}
+
+JsonValue rules_value(const std::vector<Rule>& rules) {
+    JsonValue::Array array;
+    for (const auto& rule : rules) {
+        JsonValue::Object object;
+        object.emplace_back("pattern", JsonValue(rule.pattern));
+        object.emplace_back("match", JsonValue(rule.match == RuleMatch::Prefix ? "prefix" : (rule.match == RuleMatch::Contains ? "contains" : "exact")));
+        object.emplace_back("case_sensitive", JsonValue(rule.case_sensitive));
+        object.emplace_back("action", JsonValue(rule.action == RuleAction::Convert ? "convert" : "keep"));
+        object.emplace_back("priority", JsonValue(static_cast<long long>(rule.priority)));
+        object.emplace_back("after_hyphen", JsonValue(rule.after_hyphen));
+        array.emplace_back(std::move(object));
+    }
+    return JsonValue(std::move(array));
+}
+
+JsonValue profiles_value(const std::vector<AppProfile>& profiles) {
+    JsonValue::Array array;
+    for (const auto& profile : profiles) {
+        JsonValue::Object object;
+        object.emplace_back("name", JsonValue(profile.name));
+        object.emplace_back("processes", string_array_value(profile.processes));
+        object.emplace_back("titles", string_array_value(profile.titles));
+        object.emplace_back("folders", string_array_value(profile.folders));
+        object.emplace_back("auto_switch", JsonValue(profile.auto_switch));
+        object.emplace_back("manual_hotkeys", JsonValue(profile.manual_hotkeys));
+        object.emplace_back("full_unhook", JsonValue(profile.full_unhook));
+        object.emplace_back(
+            "selection_mode",
+            JsonValue(profile.selection_mode_inherit ? "default" : selection_mode_name(profile.selection_mode)));
+        object.emplace_back("clipboard_timeout_ms", JsonValue(static_cast<long long>(profile.clipboard_timeout_ms)));
+        object.emplace_back(
+            "clipboard_restore_delay_ms",
+            JsonValue(static_cast<long long>(profile.clipboard_restore_delay_ms)));
+        array.emplace_back(std::move(object));
+    }
+    return JsonValue(std::move(array));
 }
 
 [[nodiscard]] bool registry_value_present(HKEY key, const wchar_t* name) {
@@ -512,7 +510,11 @@ AppConfig AppConfig::load() {
     }
 
     if (!text.empty()) {
-        parse_object(config, text);
+        JsonValue root;
+        std::string error;
+        if (JsonValue::parse(text, root, error)) {
+            apply_json(config, root);
+        }
     }
 
     if (!user_path.empty() && read_utf8_file(user_path).empty()) {
@@ -537,26 +539,33 @@ bool AppConfig::save() const {
         return false;
     }
 
-    std::ostringstream ss;
-    ss << "{\n"
-       << "  \"enabled\": " << (enabled ? "true" : "false") << ",\n"
-       << "  \"auto_switch\": " << (auto_switch ? "true" : "false") << ",\n"
-       << "  \"ignore_password_fields\": " << (ignore_password_fields ? "true" : "false") << ",\n"
-       << "  \"min_word_length\": " << min_word_length << ",\n"
-       << "  \"convert_word_hotkey\": \"" << json_escape(convert_word.to_string()) << "\",\n"
-       << "  \"convert_selection_hotkey\": \"" << json_escape(convert_selection.to_string()) << "\",\n"
-       << "  \"learn_word_hotkey\": \"" << json_escape(learn_word.to_string()) << "\",\n"
-       << "  \"undo_hotkey\": \"" << json_escape(undo_conversion.to_string()) << "\",\n"
-       << "  \"start_with_windows\": " << (start_with_windows ? "true" : "false") << ",\n"
-       << "  \"check_updates\": " << (check_updates ? "true" : "false") << ",\n"
-       << "  \"keep_after_enter_tab\": " << (keep_after_enter_tab ? "true" : "false") << ",\n";
-    write_string_array(ss, "excluded_processes", excluded_processes);
-    ss << ",\n";
-    write_string_array(ss, "extra_en", extra_en);
-    ss << ",\n";
-    write_string_array(ss, "extra_ru", extra_ru);
-    ss << ",\n";
-    write_string_array(ss, "exceptions", exceptions);
-    ss << "\n}\n";
-    return write_utf8_file(path, ss.str());
+    JsonValue::Object root;
+    root.emplace_back("enabled", JsonValue(enabled));
+    root.emplace_back("auto_switch", JsonValue(auto_switch));
+    root.emplace_back("ignore_password_fields", JsonValue(ignore_password_fields));
+    root.emplace_back("ignore_password_like_tokens", JsonValue(ignore_password_like_tokens));
+    root.emplace_back("fix_two_upper_letters", JsonValue(fix_two_upper_letters));
+    root.emplace_back("fix_inverted_case", JsonValue(fix_inverted_case));
+    root.emplace_back("dont_convert_capitals", JsonValue(dont_convert_capitals));
+    root.emplace_back("min_word_length", JsonValue(static_cast<long long>(min_word_length)));
+    root.emplace_back("convert_word_hotkey", JsonValue(convert_word.to_string()));
+    root.emplace_back("convert_selection_hotkey", JsonValue(convert_selection.to_string()));
+    root.emplace_back("learn_word_hotkey", JsonValue(learn_word.to_string()));
+    root.emplace_back("undo_hotkey", JsonValue(undo_conversion.to_string()));
+    root.emplace_back("start_with_windows", JsonValue(start_with_windows));
+    root.emplace_back("check_updates", JsonValue(check_updates));
+    root.emplace_back("keep_after_enter_tab", JsonValue(keep_after_enter_tab));
+    root.emplace_back("selection_mode", JsonValue(selection_mode_name(selection_mode)));
+    root.emplace_back("clipboard_timeout_ms", JsonValue(static_cast<long long>(clipboard_timeout_ms)));
+    root.emplace_back("clipboard_restore_delay_ms", JsonValue(static_cast<long long>(clipboard_restore_delay_ms)));
+    root.emplace_back("excluded_processes", string_array_value(excluded_processes));
+    root.emplace_back("excluded_titles", string_array_value(excluded_titles));
+    root.emplace_back("excluded_folders", string_array_value(excluded_folders));
+    root.emplace_back("extra_en", string_array_value(extra_en));
+    root.emplace_back("extra_ru", string_array_value(extra_ru));
+    root.emplace_back("exceptions", string_array_value(exceptions));
+    root.emplace_back("rules", rules_value(rules));
+    root.emplace_back("app_profiles", profiles_value(app_profiles));
+
+    return write_utf8_file(path, JsonValue::stringify(JsonValue(std::move(root)), 2));
 }

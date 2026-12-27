@@ -6,9 +6,11 @@
 #include "text_tracker.h"
 #include "translator.h"
 #include "triggers.h"
+#include "updater.h"
 
 #include <iostream>
 #include <iterator>
+#include <string>
 #include <string_view>
 
 namespace {
@@ -73,6 +75,9 @@ int main() {
            "key_from_char_ru_upper_p_caps_on");
 
     expect(LayoutDetector::should_switch(L"ghbdtn", L"привет", Translator::Layout::En), "auto_ru_word");
+    expect(LayoutDetector::should_switch(L"zhksr", L"ярлык", Translator::Layout::En), "auto_ru_yarlyk");
+    expect(LayoutDetector::should_switch(L"zhksrb", L"ярлыки", Translator::Layout::En), "auto_ru_yarlyki");
+    expect(LayoutDetector::should_switch(L"ccskrf", L"ссылка", Translator::Layout::En), "auto_ru_ssylka");
     expect(LayoutDetector::should_switch(L"руддщ", L"hello", Translator::Layout::Ru), "auto_en_word");
     expect(!LayoutDetector::should_switch(L"hello", L"руддщ", Translator::Layout::En), "keep_known_en");
     expect(!LayoutDetector::should_switch(L"привет", L"ghbdtn", Translator::Layout::Ru), "keep_known_ru");
@@ -664,6 +669,43 @@ int main() {
         expect_eq(caps_tracker.current_word(), L"GHBDTN", "tracker_caps_typed");
         expect(caps_tracker.on_key(key_event(VK_SPACE, en)) == TextTracker::Action::DiscardUndo, "tracker_caps_no_auto");
         expect(!caps_tracker.plan_auto(false).switch_layout, "tracker_caps_plan_keep");
+    }
+
+    // --- Updater versions and RC releases ----------------------------------
+    {
+        expect(Updater::is_newer_version(L"v1.0RC", L"0.994 beta"), "updater_rc_newer_than_beta");
+        expect(Updater::is_newer_version(L"v1.0RC", L"0.993 beta"), "updater_rc_newer_than_0993");
+        expect(Updater::is_newer_version(L"v1.0", L"v1.0RC"), "updater_final_newer_than_rc");
+        expect(Updater::is_newer_version(L"v1.0RC2", L"v1.0RC"), "updater_rc2_newer_than_rc");
+        expect(!Updater::is_newer_version(L"v1.0-rc", L"v1.0RC"), "updater_rc_same");
+        expect(!Updater::is_newer_version(L"v1.0-beta", L"v1.0RC"), "updater_beta_older_than_rc");
+        expect(!Updater::is_newer_version(L"0.994 beta", L"v0.994-beta"), "updater_same_version_suffix");
+        expect(Updater::is_newer_version(L"v0.994.1-beta", L"0.994 beta"), "updater_patch_newer");
+        expect(Updater::is_newer_version(L"v0.1000 beta", L"0.994 beta"), "updater_numeric_compare");
+
+        const std::string releases = R"json([
+          {"tag_name":"v0.994-beta","draft":false,"prerelease":true,"body":"old",
+           "assets":[{"name":"Swaply-0.994-beta-setup.exe","browser_download_url":"https://github.com/TAPZAH/swaply/releases/download/v0.994-beta/Swaply-0.994-beta-setup.exe"}]},
+          {"tag_name":"v1.0RC","draft":false,"prerelease":true,"body":"RC notes",
+           "assets":[{"name":"Swaply-1.0RC-portable.zip","browser_download_url":"https://github.com/TAPZAH/swaply/releases/download/v1.0RC/Swaply-1.0RC-portable.zip"},
+                      {"name":"Swaply-1.0RC-setup.exe","browser_download_url":"https://github.com/TAPZAH/swaply/releases/download/v1.0RC/Swaply-1.0RC-setup.exe"}]},
+          {"tag_name":"v0.993-beta","draft":false,"prerelease":true,"body":"older",
+           "assets":[{"name":"Swaply-0.993-beta-setup.exe","browser_download_url":"https://github.com/TAPZAH/swaply/releases/download/v0.993-beta/Swaply-0.993-beta-setup.exe"}]}
+        ])json";
+        UpdateInfo info;
+        expect(Updater::parse_releases(releases, L"0.993 beta", info), "updater_parse_releases");
+        expect(info.available && info.version == L"v1.0RC", "updater_selects_rc");
+        expect(info.url == L"https://github.com/TAPZAH/swaply/releases/download/v1.0RC/Swaply-1.0RC-setup.exe",
+               "updater_rc_setup_url");
+        expect(info.notes == L"RC notes", "updater_rc_notes");
+
+        UpdateInfo same;
+        expect(Updater::parse_releases(releases, L"v1.0RC", same), "updater_parse_current_rc");
+        expect(!same.available && !same.check_failed, "updater_rc_is_current");
+
+        expect(Updater::parse_releases("[{\"draft\":false}]", L"0.994 beta", same), "updater_parse_no_tag");
+        expect(!same.available && !same.check_failed, "updater_no_tag_not_error");
+        expect(!Updater::parse_releases("not-json", L"0.994 beta", same), "updater_malformed_json");
     }
 
     // --- Application profiles and exclusions -------------------------------

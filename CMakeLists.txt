@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(Swaply VERSION 0.993.0 LANGUAGES CXX)
+project(Swaply VERSION 0.994.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -104,6 +104,7 @@ add_executable(swaply_tests
     src/app_profiles.cpp
     src/window_context.cpp
     src/password_guard.cpp
+    src/updater.cpp
 )
 
 target_include_directories(swaply_tests PRIVATE src)
@@ -115,7 +116,7 @@ target_compile_definitions(swaply_tests PRIVATE
     WINVER=0x0A00
     _WIN32_WINNT=0x0A00
 )
-target_link_libraries(swaply_tests PRIVATE user32 ole32 oleaut32 uiautomationcore)
+target_link_libraries(swaply_tests PRIVATE user32 shell32 winhttp ole32 oleaut32 uiautomationcore)
 
 add_custom_command(TARGET swaply_tests POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory

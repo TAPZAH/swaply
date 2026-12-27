@@ -293,7 +293,7 @@ void handle_update_result(AppState& state, const UpdateInfo& info, bool silent) 
         if (!notes.empty()) {
             text += L"Что нового:\n" + notes + L"\n\n";
         }
-        text += L"Скачать и установить сейчас? Программа будет закрыта.";
+        text += L"Установить обновление сейчас? Программа будет закрыта, установщик поставит новую версию и перезапустит Swaply.";
         if (MessageBoxW(
                 state.window, text.c_str(), L"Обновление Swaply",
                 MB_YESNO | MB_ICONINFORMATION) == IDYES) {

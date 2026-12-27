@@ -1,23 +1,27 @@
 #include "updater.h"
 
+#include "json.h"
 #include "version.h"
 
 #include <shellapi.h>
 #include <winhttp.h>
 
+#include <algorithm>
 #include <array>
-#include <cstddef>
+#include <cwctype>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace {
 
 // Only the official repository is ever contacted, over HTTPS. Binaries are not
 // code-signed, so integrity relies on TLS plus this fixed host.
 constexpr wchar_t kApiHost[] = L"api.github.com";
-constexpr wchar_t kApiPath[] = L"/repos/TAPZAH/swaply/releases?per_page=1";
-constexpr char kDownloadPrefix[] = "https://github.com/TAPZAH/swaply/";
+constexpr wchar_t kApiPath[] = L"/repos/TAPZAH/swaply/releases?per_page=30";
+constexpr std::string_view kDownloadPrefix = "https://github.com/TAPZAH/swaply/";
 constexpr std::size_t kMaxResponseBytes = 8 * 1024 * 1024;
+constexpr std::size_t kMaxDownloadBytes = 64 * 1024 * 1024;
 
 class WinHttpHandle {
 public:
@@ -52,7 +56,11 @@ private:
     return wide;
 }
 
-[[nodiscard]] bool http_get(const std::wstring& host, const std::wstring& path, std::string& out) {
+[[nodiscard]] bool http_get(
+    const std::wstring& host,
+    const std::wstring& path,
+    std::size_t max_bytes,
+    std::string& out) {
     WinHttpHandle session(WinHttpOpen(
         L"Swaply-updater", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
         WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
@@ -112,7 +120,7 @@ private:
         if (available == 0) {
             break;
         }
-        if (out.size() + available > kMaxResponseBytes) {
+        if (available > max_bytes || out.size() > max_bytes - available) {
             return false;
         }
 
@@ -126,243 +134,259 @@ private:
     return true;
 }
 
-[[nodiscard]] std::string json_string_value(
-    const std::string& body,
-    std::string_view key,
-    std::size_t from) {
-    const std::string needle = "\"" + std::string(key) + "\":\"";
-    const auto position = body.find(needle, from);
-    if (position == std::string::npos) {
-        return {};
+struct ParsedVersion {
+    std::array<int, 4> core{0, 0, 0, 0};
+    // 1 = alpha/dev, 2 = beta, 3 = RC, 4 = final release.
+    int stage = 4;
+    int stage_number = 0;
+};
+
+[[nodiscard]] int stage_for_token(const std::wstring& token) noexcept {
+    if (token == L"rc" || token == L"candidate") {
+        return 3;
     }
-    const auto begin = position + needle.size();
-    const auto end = body.find('"', begin);
-    if (end == std::string::npos) {
-        return {};
+    if (token == L"beta" || token == L"b") {
+        return 2;
     }
-    return body.substr(begin, end - begin);
+    if (token == L"alpha" || token == L"a" || token == L"pre" || token == L"preview" ||
+        token == L"dev") {
+        return 1;
+    }
+    if (token == L"stable" || token == L"final" || token == L"release") {
+        return 4;
+    }
+    return 0;  // unknown suffix token
 }
 
-[[nodiscard]] std::string find_setup_url(const std::string& body) {
-    const std::string key = "\"browser_download_url\":\"";
-    constexpr std::string_view suffix = "-setup.exe";
-    std::size_t from = 0;
-    while (true) {
-        const auto position = body.find(key, from);
-        if (position == std::string::npos) {
-            return {};
-        }
-        const auto begin = position + key.size();
-        const auto end = body.find('"', begin);
-        if (end == std::string::npos) {
-            return {};
-        }
-        std::string url = body.substr(begin, end - begin);
-        if (url.size() > suffix.size() &&
-            url.compare(url.size() - suffix.size(), suffix.size(), suffix) == 0) {
-            return url;
-        }
-        from = end + 1;
-    }
-}
-
-[[nodiscard]] bool read_hex4(const std::string& body, std::size_t& pos, unsigned& value) {
-    if (pos + 4 > body.size()) {
-        return false;
-    }
-    unsigned result = 0;
-    for (int i = 0; i < 4; ++i) {
-        const char ch = body[pos++];
-        result <<= 4;
-        if (ch >= '0' && ch <= '9') {
-            result |= static_cast<unsigned>(ch - '0');
-        } else if (ch >= 'a' && ch <= 'f') {
-            result |= static_cast<unsigned>(ch - 'a' + 10);
-        } else if (ch >= 'A' && ch <= 'F') {
-            result |= static_cast<unsigned>(ch - 'A' + 10);
-        } else {
-            return false;
-        }
-    }
-    value = result;
-    return true;
-}
-
-void append_utf8(std::string& out, unsigned code) {
-    if (code < 0x80) {
-        out.push_back(static_cast<char>(code));
-    } else if (code < 0x800) {
-        out.push_back(static_cast<char>(0xC0 | (code >> 6)));
-        out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
-    } else if (code < 0x10000) {
-        out.push_back(static_cast<char>(0xE0 | (code >> 12)));
-        out.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
-        out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
-    } else {
-        out.push_back(static_cast<char>(0xF0 | (code >> 18)));
-        out.push_back(static_cast<char>(0x80 | ((code >> 12) & 0x3F)));
-        out.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
-        out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
-    }
-}
-
-[[nodiscard]] std::string json_unescape(const std::string& body, std::size_t pos) {
-    std::string out;
-    while (pos < body.size()) {
-        const char ch = body[pos++];
-        if (ch == '"') {
-            break;
-        }
-        if (ch != '\\') {
-            out.push_back(ch);
-            continue;
-        }
-        if (pos >= body.size()) {
-            break;
-        }
-        const char esc = body[pos++];
-        switch (esc) {
-        case '"':
-            out.push_back('"');
-            break;
-        case '\\':
-            out.push_back('\\');
-            break;
-        case '/':
-            out.push_back('/');
-            break;
-        case 'b':
-            out.push_back('\b');
-            break;
-        case 'f':
-            out.push_back('\f');
-            break;
-        case 'n':
-            out.push_back('\n');
-            break;
-        case 'r':
-            out.push_back('\r');
-            break;
-        case 't':
-            out.push_back('\t');
-            break;
-        case 'u': {
-            unsigned code = 0;
-            if (!read_hex4(body, pos, code)) {
-                return out;
-            }
-            if (code >= 0xD800 && code <= 0xDBFF && pos + 6 <= body.size() &&
-                body[pos] == '\\' && body[pos + 1] == 'u') {
-                const std::size_t saved = pos;
-                pos += 2;
-                unsigned low = 0;
-                if (read_hex4(body, pos, low) && low >= 0xDC00 && low <= 0xDFFF) {
-                    code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
-                } else {
-                    pos = saved;
-                }
-            }
-            append_utf8(out, code);
-            break;
-        }
-        default:
-            out.push_back(esc);
-            break;
-        }
-    }
-    return out;
-}
-
-[[nodiscard]] std::string json_release_body(const std::string& body) {
-    const std::string key = "\"body\":";
-    const auto position = body.find(key);
-    if (position == std::string::npos) {
-        return {};
-    }
-    std::size_t pos = position + key.size();
-    while (pos < body.size() &&
-           (body[pos] == ' ' || body[pos] == '\t' || body[pos] == '\n' || body[pos] == '\r')) {
+[[nodiscard]] ParsedVersion parse_version(std::wstring_view text) {
+    ParsedVersion parsed;
+    std::size_t pos = 0;
+    while (pos < text.size() && (text[pos] == L' ' || text[pos] == L'\t')) {
         ++pos;
     }
-    if (pos >= body.size() || body[pos] != '"') {
-        return {};
+    if (pos < text.size() && (text[pos] == L'v' || text[pos] == L'V')) {
+        ++pos;
     }
-    std::string result = json_unescape(body, pos + 1);
-    // GitHub keeps the release body verbatim; a UTF-8 BOM from the notes file
-    // would otherwise show up as a stray character at the start of the dialog.
-    if (result.size() >= 3 &&
-        static_cast<unsigned char>(result[0]) == 0xEF &&
-        static_cast<unsigned char>(result[1]) == 0xBB &&
-        static_cast<unsigned char>(result[2]) == 0xBF) {
-        result.erase(0, 3);
-    }
-    return result;
-}
 
-[[nodiscard]] std::array<int, 3> parse_version(std::wstring_view text) {
-    std::array<int, 3> parts{0, 0, 0};
-    int index = 0;
-    int value = 0;
-    bool in_number = false;
-    for (const wchar_t ch : text) {
-        if (ch >= L'0' && ch <= L'9') {
-            value = value * 10 + static_cast<int>(ch - L'0');
+    int component = 0;
+    bool any_number = false;
+    while (pos < text.size() && component < 4) {
+        if (text[pos] < L'0' || text[pos] > L'9') {
+            break;
+        }
+        int value = 0;
+        while (pos < text.size() && text[pos] >= L'0' && text[pos] <= L'9') {
+            value = value * 10 + static_cast<int>(text[pos] - L'0');
             if (value > 1000000) {
                 value = 1000000;
             }
-            in_number = true;
+            ++pos;
+        }
+        parsed.core[static_cast<std::size_t>(component)] = value;
+        ++component;
+        any_number = true;
+        if (pos < text.size() && text[pos] == L'.') {
+            ++pos;
             continue;
         }
-        if (in_number) {
-            if (index < 3) {
-                parts[static_cast<std::size_t>(index)] = value;
+        break;
+    }
+    if (!any_number) {
+        return parsed;
+    }
+
+    std::vector<std::wstring> letter_tokens;
+    bool has_suffix_letters = false;
+    bool unknown_letters = false;
+    int suffix_number = 0;
+    bool has_number = false;
+    while (pos < text.size()) {
+        const wchar_t ch = text[pos];
+        if (std::iswdigit(ch)) {
+            if (!has_number) {
+                int value = 0;
+                while (pos < text.size() && std::iswdigit(text[pos])) {
+                    value = value * 10 + static_cast<int>(text[pos] - L'0');
+                    if (value > 1000000) {
+                        value = 1000000;
+                    }
+                    ++pos;
+                }
+                suffix_number = value;
+                has_number = true;
+                continue;
             }
-            ++index;
-            value = 0;
-            in_number = false;
-            if (index >= 3) {
-                break;
+            while (pos < text.size() && std::iswdigit(text[pos])) {
+                ++pos;
+            }
+            continue;
+        }
+        if (std::iswalpha(ch)) {
+            std::wstring token;
+            while (pos < text.size() && std::iswalpha(text[pos])) {
+                token.push_back(static_cast<wchar_t>(std::towlower(text[pos])));
+                ++pos;
+            }
+            has_suffix_letters = true;
+            if (stage_for_token(token) == 0) {
+                unknown_letters = true;
+            } else {
+                letter_tokens.push_back(std::move(token));
+            }
+            continue;
+        }
+        ++pos;
+    }
+
+    if (has_suffix_letters) {
+        int stage = 4;
+        bool has_stage_letter = false;
+        for (const auto& token : letter_tokens) {
+            const int token_stage = stage_for_token(token);
+            if (token_stage > 0 && token_stage < 4) {
+                if (!has_stage_letter || token_stage > stage) {
+                    stage = token_stage;
+                    has_stage_letter = true;
+                }
             }
         }
+        if (!has_stage_letter) {
+            if (unknown_letters) {
+                // Unknown suffixes (nightly/custom/etc.) are treated as pre-release
+                // rather than as a final release.
+                stage = 2;
+            } else {
+                stage = 4;
+            }
+        }
+        parsed.stage = stage;
+        parsed.stage_number = has_number ? suffix_number : 0;
     }
-    if (in_number && index < 3) {
-        parts[static_cast<std::size_t>(index)] = value;
+    return parsed;
+}
+
+[[nodiscard]] int compare_versions(const ParsedVersion& left, const ParsedVersion& right) noexcept {
+    for (std::size_t i = 0; i < left.core.size(); ++i) {
+        if (left.core[i] != right.core[i]) {
+            return left.core[i] < right.core[i] ? -1 : 1;
+        }
     }
-    return parts;
+    if (left.stage != right.stage) {
+        return left.stage < right.stage ? -1 : 1;
+    }
+    if (left.stage_number != right.stage_number) {
+        return left.stage_number < right.stage_number ? -1 : 1;
+    }
+    return 0;
+}
+
+[[nodiscard]] bool ends_with(std::string_view text, std::string_view suffix) noexcept {
+    return text.size() >= suffix.size() &&
+           text.compare(text.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+[[nodiscard]] bool starts_with(std::string_view text, std::string_view prefix) noexcept {
+    return text.size() >= prefix.size() && text.compare(0, prefix.size(), prefix) == 0;
+}
+
+[[nodiscard]] bool release_setup_url(const JsonValue& release, std::string& url) {
+    const JsonValue* assets = release.find("assets");
+    if (assets == nullptr || !assets->is_array()) {
+        return false;
+    }
+    for (const JsonValue& asset : assets->as_array()) {
+        if (!asset.is_object()) {
+            continue;
+        }
+        const JsonValue* name = asset.find("name");
+        const JsonValue* download = asset.find("browser_download_url");
+        if (name == nullptr || !name->is_string() || download == nullptr || !download->is_string()) {
+            continue;
+        }
+        const std::string& download_url = download->as_string();
+        if (ends_with(name->as_string(), "-setup.exe") &&
+            starts_with(download_url, kDownloadPrefix)) {
+            url = download_url;
+            return true;
+        }
+    }
+    return false;
 }
 
 }  // namespace
+
+bool Updater::is_newer_version(std::wstring_view candidate, std::wstring_view current) {
+    return compare_versions(parse_version(candidate), parse_version(current)) > 0;
+}
+
+bool Updater::parse_releases(
+    std::string_view body,
+    std::wstring_view current_version,
+    UpdateInfo& info) {
+    info = UpdateInfo{};
+
+    JsonValue root;
+    std::string error;
+    if (!JsonValue::parse(body, root, error) || !root.is_array()) {
+        return false;
+    }
+
+    bool found = false;
+    UpdateInfo best;
+    for (const JsonValue& release : root.as_array()) {
+        if (!release.is_object()) {
+            continue;
+        }
+        const JsonValue* draft = release.find("draft");
+        if (draft != nullptr && draft->as_bool(false)) {
+            continue;
+        }
+        const JsonValue* tag = release.find("tag_name");
+        if (tag == nullptr || !tag->is_string() || tag->as_string().empty()) {
+            continue;
+        }
+        const std::wstring tag_wide = utf8_to_wide(tag->as_string());
+        if (!is_newer_version(tag_wide, current_version)) {
+            continue;
+        }
+        std::string url;
+        if (!release_setup_url(release, url)) {
+            continue;
+        }
+
+        if (!found || is_newer_version(tag_wide, best.version)) {
+            best.available = true;
+            best.version = tag_wide;
+            best.url = utf8_to_wide(url);
+            const JsonValue* release_body = release.find("body");
+            if (release_body != nullptr && release_body->is_string()) {
+                best.notes = utf8_to_wide(release_body->as_string());
+            } else {
+                best.notes.clear();
+            }
+            found = true;
+        }
+    }
+
+    if (found) {
+        info = std::move(best);
+    }
+    return true;
+}
 
 UpdateInfo Updater::check() {
     UpdateInfo info;
 
     std::string body;
-    if (!http_get(kApiHost, kApiPath, body)) {
+    if (!http_get(kApiHost, kApiPath, kMaxResponseBytes, body)) {
         info.check_failed = true;
         return info;
     }
 
-    const std::string tag = json_string_value(body, "tag_name", 0);
-    if (tag.empty()) {
+    if (!parse_releases(body, SWAPLY_VERSION_STRW, info)) {
+        info = UpdateInfo{};
         info.check_failed = true;
-        return info;
     }
-
-    const std::wstring version = utf8_to_wide(tag);
-    if (parse_version(version) <= parse_version(SWAPLY_VERSION_STRW)) {
-        return info;
-    }
-
-    const std::string url = find_setup_url(body);
-    if (url.empty() || url.rfind(kDownloadPrefix, 0) != 0) {
-        info.check_failed = true;
-        return info;
-    }
-
-    info.available = true;
-    info.version = version;
-    info.url = utf8_to_wide(url);
-    info.notes = utf8_to_wide(json_release_body(body));
     return info;
 }
 
@@ -380,7 +404,7 @@ bool Updater::download_and_run(const std::wstring& url) {
     const std::wstring path = url.substr(slash);
 
     std::string data;
-    if (!http_get(host, path, data) || data.empty()) {
+    if (!http_get(host, path, kMaxDownloadBytes, data) || data.empty()) {
         return false;
     }
 
@@ -407,8 +431,11 @@ bool Updater::download_and_run(const std::wstring& url) {
         return false;
     }
 
+    // NSIS installers support /S. The installer also recognises the temporary
+    // Swaply-update-setup.exe filename, so installers launched by older Swaply
+    // versions (which passed no arguments) still update silently and relaunch.
     const HINSTANCE result = ShellExecuteW(
-        nullptr, L"open", file.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        nullptr, L"open", file.c_str(), L"/S", nullptr, SW_SHOWNORMAL);
     if (reinterpret_cast<INT_PTR>(result) <= 32) {
         DeleteFileW(file.c_str());
         return false;

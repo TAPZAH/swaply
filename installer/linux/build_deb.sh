@@ -6,7 +6,7 @@ set -eu
 BUILD_DIR="${1:-/tmp/build}"
 SOURCE_DIR="${2:-/src}"
 OUT_DIR="${3:-${SOURCE_DIR}/dist}"
-VERSION="${4:-0.993~beta}"
+VERSION="${4:-0.994~beta}"
 ARCH="${5:-amd64}"
 
 # Build the package tree under a POSIX temp dir: dpkg-deb inspects directory

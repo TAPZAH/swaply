@@ -42,7 +42,7 @@ CAPTION "О программе"
 FONT 9, "Segoe UI", 400, 0, 0x1
 BEGIN
     ICON IDI_APPICON, -1, 12, 12, 20, 20
-    LTEXT "Swaply 0.993 beta", -1, 44, 12, 220, 12
+    LTEXT "Swaply 0.994 beta", -1, 44, 12, 220, 12
     LTEXT "Автор: Tap3ah", -1, 44, 26, 220, 10
     LTEXT "Автоматический переключатель раскладки EN/RU для Windows.", -1, 12, 48, 256, 18
     LTEXT "Лицензия: GNU GPL версии 3 или более поздней", -1, 12, 70, 256, 10
@@ -121,7 +121,7 @@ BEGIN
     LTEXT "Словарь исключений (не переключать эти слова):", -1, 12, 408, 300, 10
     EDITTEXT IDC_EDIT_EXCEPTIONS, 12, 420, 356, 32, ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP
 
-    LTEXT "Swaply 0.993 beta · автор Tap3ah · GNU GPL v3+", -1, 12, 456, 230, 10
+    LTEXT "Swaply 0.994 beta · автор Tap3ah · GNU GPL v3+", -1, 12, 456, 230, 10
     DEFPUSHBUTTON "ОК", IDOK, 260, 454, 50, 14
     PUSHBUTTON "Отмена", IDCANCEL, 318, 454, 50, 14
 END

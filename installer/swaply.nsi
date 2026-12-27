@@ -3,10 +3,11 @@ SetCompressor /SOLID lzma
 
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
+!include "LogicLib.nsh"
 
 !define APP_NAME "Swaply"
-!define APP_VERSION "0.993 beta"
-!define APP_VERSION_FILE "0.993-beta"
+!define APP_VERSION "0.994 beta"
+!define APP_VERSION_FILE "0.994-beta"
 !define APP_PUBLISHER "Tap3ah"
 !define APP_REG "Software\${APP_NAME}"
 !define APP_EXE "Swaply.exe"
@@ -47,7 +48,16 @@ LangString DESC_SecApp ${LANG_ENGLISH} "Swaply files, dictionaries and documenta
 LangString DESC_SecDesktop ${LANG_RUSSIAN} "Создать ярлык Swaply на рабочем столе."
 LangString DESC_SecDesktop ${LANG_ENGLISH} "Create a Swaply shortcut on the desktop."
 
-VIProductVersion "0.993.0.0"
+; The updater saves the setup as Swaply-update-setup.exe. Older Swaply builds
+; launched it without arguments, so treat that filename as an auto-update too.
+Function .onInit
+  ${GetFileName} $EXEPATH $R0
+  ${If} $R0 == "Swaply-update-setup.exe"
+    SetSilent silent
+  ${EndIf}
+FunctionEnd
+
+VIProductVersion "0.994.0.0"
 VIAddVersionKey /LANG=1049 "ProductName" "${APP_NAME}"
 VIAddVersionKey /LANG=1049 "ProductVersion" "${APP_VERSION}"
 VIAddVersionKey /LANG=1049 "CompanyName" "${APP_PUBLISHER}"
@@ -124,6 +134,10 @@ Section "$(NAME_SecApp)" SecApp
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}" "EstimatedSize" "$0"
 
   WriteUninstaller "$INSTDIR\Uninstall.exe"
+  ; Silent auto-update (from the app) relaunches the freshly installed version.
+  ${If} ${Silent}
+    ExecShell "open" "$INSTDIR\${APP_EXE}"
+  ${EndIf}
 SectionEnd
 
 Section "$(NAME_SecDesktop)" SecDesktop

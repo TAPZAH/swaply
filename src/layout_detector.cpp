@@ -591,7 +591,10 @@ void ensure_indexes() {
     return text.find(needle) != std::wstring_view::npos;
 }
 
-[[nodiscard]] int proto_hits(std::wstring_view word, Translator::Layout layout) {
+// Counts impossible bigrams from the language's proto list.
+// A word containing several such bigrams is very likely gibberish (for
+// example, text typed in the wrong layout).
+[[nodiscard]] int impossible_bigram_hits(std::wstring_view word, Translator::Layout layout) {
     const auto& proto = (layout == Translator::Layout::Ru) ? russian_proto() : english_proto();
     int hits = 0;
     for (std::size_t i = 0; i + 1 < word.size(); ++i) {
@@ -603,10 +606,8 @@ void ensure_indexes() {
     return hits;
 }
 
-// A word that contains a bigram which never occurs in its own language is
-// almost certainly gibberish (i.e. it was typed in the wrong layout).
-[[nodiscard]] bool is_gibberish(const std::wstring& core, Translator::Layout layout) {
-    return proto_hits(core, layout) > 0;
+[[nodiscard]] bool has_impossible_bigram(const std::wstring& core, Translator::Layout layout) {
+    return impossible_bigram_hits(core, layout) > 0;
 }
 
 [[nodiscard]] bool looks_like_ipv4(std::wstring_view text) noexcept {
@@ -729,21 +730,6 @@ void ensure_indexes() {
         }
     }
     return false;
-}
-
-[[nodiscard]] bool wrong_layout_by_symbols(
-    std::wstring_view typed,
-    std::wstring_view converted,
-    Translator::Layout source) {
-    if (source != Translator::Layout::En || !has_russian_key_symbol(typed)) {
-        return false;
-    }
-    const std::wstring typed_core = letter_core(typed);
-    const std::wstring converted_core = letter_core(converted);
-    if (typed_core.empty() || converted_core == typed_core) {
-        return false;
-    }
-    return !is_known(typed_core, Translator::Layout::En);
 }
 
 // Any-length prefix check (used by the symmetric guard for short terms).
@@ -984,6 +970,61 @@ namespace {
     return false;
 }
 
+// A capitalized letter is normal only at the start of a word. Uppercase letters
+// in the middle come from shifted punctuation keys and cannot form the intended
+// lowercase Russian word (for example "it>" -> "шеЮ" is not "шею").
+[[nodiscard]] bool has_displaced_upper_cyrillic(std::wstring_view text) {
+    bool seen_letter = false;
+    for (const wchar_t ch : text) {
+        const bool upper = (ch >= L'А' && ch <= L'Я') || ch == L'Ё';
+        const bool lower = (ch >= L'а' && ch <= L'я') || ch == L'ё';
+        if (!upper && !lower) {
+            continue;
+        }
+        if (upper && seen_letter) {
+            return true;
+        }
+        seen_letter = true;
+    }
+    return false;
+}
+
+// Russian letters that live on punctuation keys appear in the English layout as
+// ; : [ ] { } < > ` ~ . A Latin core that happens to be a valid English word
+// ("to" in "to`", "let" in "le[t") must not hide the symbol signal when the
+// punctuation keys spell a real Russian word ("ещё", "духе").
+[[nodiscard]] bool wrong_layout_by_symbols(
+    std::wstring_view typed,
+    std::wstring_view converted,
+    Translator::Layout source) {
+    if (source != Translator::Layout::En || !has_russian_key_symbol(typed)) {
+        return false;
+    }
+    const std::wstring typed_core = letter_core(typed);
+    const std::wstring converted_core = letter_core(converted);
+    if (typed_core.empty() || converted_core == typed_core) {
+        return false;
+    }
+    if (!is_known(typed_core, Translator::Layout::En)) {
+        return true;
+    }
+    if (has_displaced_upper_cyrillic(converted)) {
+        return false;
+    }
+    // The backtick key produces ё. Require the exact dictionary spelling so
+    // that a stray trailing backtick ("her`" -> "рукё") does not turn into a
+    // pseudo-word via ё→е folding ("руке").
+    if (converted.find(L'ё') != std::wstring::npos ||
+        converted.find(L'Ё') != std::wstring::npos) {
+        if (!index_for(Translator::Layout::Ru).contains_exact(converted)) {
+            return false;
+        }
+    }
+    return is_known(converted_core, Translator::Layout::Ru) ||
+           looks_like_inflected_word(converted_core, Translator::Layout::Ru) ||
+           is_dictionary_prefix(converted_core, Translator::Layout::Ru);
+}
+
 // Standalone single-letter words per language. A lone letter is switched only
 // when it is a word in the opposite layout but not in the current one, so the
 // Russian particles а/в/и/к/о/с/у/я are corrected from a wrong layout while
@@ -1222,11 +1263,11 @@ namespace {
 
     const auto target = Translator::opposite(source);
 
-    // After a delimiter: if the typed word is gibberish in its own language but
-    // the other layout gives a real/plausible word, switch even when the typed
-    // string happens to be listed in a noisy frequency dictionary.
-    if (typed_core.size() >= 3 && is_gibberish(typed_core, source) &&
-        !is_gibberish(converted_core, target) &&
+    // After a delimiter: if the typed word has impossible bigrams in its own
+    // language while the other layout gives a real/plausible word, switch even
+    // when the typed string happens to be listed in a noisy frequency dictionary.
+    if (typed_core.size() >= 3 && has_impossible_bigram(typed_core, source) &&
+        !has_impossible_bigram(converted_core, target) &&
         (is_known(converted_core, target) || looks_like_inflected_word(converted_core, target) ||
          is_dictionary_prefix(converted_core, target))) {
         return true;
@@ -1250,6 +1291,18 @@ namespace {
     const bool converted_known = is_known(converted_core, target) ||
                                  looks_like_inflected_word(converted_core, target);
     if (typed_known) {
+        // A rare English homograph must not block a Russian word that is far
+        // more frequent (for example, "tot" -> "еще" / "to`" -> "ещё"). Only
+        // override when the typed token is a plain word from the frequency
+        // lists and the Russian word is at least 40x more frequent.
+        if (source == Translator::Layout::En && target == Translator::Layout::Ru &&
+            typed.size() == typed_core.size() && is_known(converted_core, target)) {
+            const int typed_rank = index_for(source).rank_of(typed_core);
+            const int converted_rank = index_for(target).rank_of(converted_core);
+            if (typed_rank > 0 && converted_rank > 0 && converted_rank * 40 <= typed_rank) {
+                return true;
+            }
+        }
         return false;
     }
     if (converted_known) {
@@ -1281,14 +1334,20 @@ namespace {
         }
     }
 
+    // Proto bigrams only break ties between plausible dictionary prefixes. For
+    // two strings that are not even prefixes of any known word, bigrams alone
+    // produce too many false conversions of names, codes and gibberish.
+    if (!typed_prefix && !converted_prefix) {
+        return false;
+    }
     const std::wstring typed_proto = proto_core(typed);
     const std::wstring converted_proto = proto_core(converted);
     if (typed_proto.size() < 4) {
         return false;
     }
 
-    const int typed_hits = proto_hits(typed_proto, source);
-    const int converted_hits = proto_hits(converted_proto, target);
+    const int typed_hits = impossible_bigram_hits(typed_proto, source);
+    const int converted_hits = impossible_bigram_hits(converted_proto, target);
     if (typed_core.size() >= 8 && typed_hits >= 1 && converted_hits == 0) {
         return true;
     }
@@ -1393,6 +1452,9 @@ namespace {
     if (rule == RuleDecision::Keep) {
         return false;
     }
+    if (rule == RuleDecision::Convert && typed_core.size() >= min_length) {
+        return true;
+    }
 
     if (g_behavior.dont_convert_capitals && is_all_caps_word(typed)) {
         return false;
@@ -1412,9 +1474,6 @@ namespace {
 
     if (typed_core.size() < min_length) {
         return false;
-    }
-    if (rule == RuleDecision::Convert) {
-        return true;
     }
 
     const auto target = Translator::opposite(source);

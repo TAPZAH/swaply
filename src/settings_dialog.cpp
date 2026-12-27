@@ -41,6 +41,72 @@ constexpr UINT kKeyChoices[] = {
     '4',      '5',       '6',        '7',      '8',       '9',
 };
 
+constexpr int kBasicPage[] = {
+    IDC_CHK_ENABLED, IDC_CHK_AUTO, IDC_STATIC_MINLEN, IDC_EDIT_MINLEN,
+    IDC_CHK_PASSWORD, IDC_CHK_PASSWORD_HEURISTIC, IDC_CHK_AUTOSTART, IDC_CHK_UPDATES,
+    IDC_GRP_CASE, IDC_CHK_FIX_TWO, IDC_CHK_FIX_INVERTED, IDC_CHK_DONT_CAPS,
+};
+
+constexpr int kHotkeyPage[] = {
+    IDC_STATIC_HK_CTRL, IDC_STATIC_HK_ALT, IDC_STATIC_HK_SHIFT, IDC_STATIC_HK_KEY,
+    IDC_STATIC_HK_CONVERT, IDC_CHK_CONVERT_CTRL, IDC_CHK_CONVERT_ALT, IDC_CHK_CONVERT_SHIFT,
+    IDC_CMB_CONVERT,
+    IDC_STATIC_HK_SEL, IDC_CHK_SEL_CTRL, IDC_CHK_SEL_ALT, IDC_CHK_SEL_SHIFT, IDC_CMB_SEL,
+    IDC_STATIC_HK_LEARN, IDC_CHK_LEARN_CTRL, IDC_CHK_LEARN_ALT, IDC_CHK_LEARN_SHIFT,
+    IDC_CMB_LEARN,
+    IDC_STATIC_HK_UNDO, IDC_CHK_UNDO_CTRL, IDC_CHK_UNDO_ALT, IDC_CHK_UNDO_SHIFT, IDC_CMB_UNDO,
+    IDC_STATIC_HK_NOTE,
+};
+
+constexpr int kSelectionPage[] = {
+    IDC_GRP_SELECTION, IDC_STATIC_SEL_MODE, IDC_CMB_SELECTION,
+    IDC_STATIC_SEL_TIMEOUT, IDC_EDIT_CLIPBOARD_TIMEOUT,
+    IDC_STATIC_SEL_DELAY, IDC_EDIT_CLIPBOARD_DELAY, IDC_STATIC_SEL_NOTE,
+};
+
+constexpr int kDictionaryPage[] = {
+    IDC_STATIC_DICT_EN, IDC_EDIT_EXTRA_EN,
+    IDC_STATIC_DICT_RU, IDC_EDIT_EXTRA_RU,
+    IDC_STATIC_DICT_EXC, IDC_EDIT_EXCEPTIONS, IDC_STATIC_DICT_NOTE,
+};
+
+constexpr int kRulesPage[] = {
+    IDC_STATIC_RULES_TITLE, IDC_STATIC_RULES_NOTE, IDC_STATIC_RULES_NOTE2,
+    IDC_STATIC_RULES_NOTE3, IDC_BTN_RULES, IDC_BTN_APPS,
+};
+
+template <std::size_t N>
+void set_controls_visible(HWND hwnd, const int (&ids)[N], bool visible) {
+    for (const int id : ids) {
+        if (HWND control = GetDlgItem(hwnd, id); control != nullptr) {
+            ShowWindow(control, visible ? SW_SHOW : SW_HIDE);
+        }
+    }
+}
+
+void show_settings_page(HWND hwnd, int page) {
+    set_controls_visible(hwnd, kBasicPage, page == 0);
+    set_controls_visible(hwnd, kHotkeyPage, page == 1);
+    set_controls_visible(hwnd, kSelectionPage, page == 2);
+    set_controls_visible(hwnd, kDictionaryPage, page == 3);
+    set_controls_visible(hwnd, kRulesPage, page == 4);
+}
+
+void populate_settings_pages(HWND hwnd) {
+    HWND nav = GetDlgItem(hwnd, IDC_NAV_LIST);
+    if (nav == nullptr) {
+        return;
+    }
+    SendMessageW(nav, LB_RESETCONTENT, 0, 0);
+    for (const wchar_t* label : {L"Основные", L"Горячие клавиши", L"Выделение и буфер",
+                                 L"Словари и исключения", L"Правила и приложения"}) {
+        SendMessageW(nav, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
+    }
+    SendMessageW(nav, LB_SETCURSEL, 0, 0);
+    show_settings_page(hwnd, 0);
+    SetFocus(nav);
+}
+
 [[nodiscard]] std::wstring utf8_to_wide(std::string_view text) {
     if (text.empty()) {
         return {};
@@ -241,6 +307,7 @@ INT_PTR CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam
         if (is_portable_install()) {
             EnableWindow(GetDlgItem(hwnd, IDC_CHK_AUTOSTART), FALSE);
         }
+        populate_settings_pages(hwnd);
         return TRUE;
     }
 
@@ -250,6 +317,14 @@ INT_PTR CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam
 
     if (msg == WM_COMMAND) {
         const int id = LOWORD(wparam);
+        if (id == IDC_NAV_LIST && HIWORD(wparam) == LBN_SELCHANGE) {
+            const int page = static_cast<int>(
+                SendMessageW(GetDlgItem(hwnd, IDC_NAV_LIST), LB_GETCURSEL, 0, 0));
+            if (page >= 0) {
+                show_settings_page(hwnd, page);
+            }
+            return TRUE;
+        }
         if (id == IDC_BTN_RULES) {
             static_cast<void>(show_rules_dialog(hwnd, state->config->rules));
             return TRUE;

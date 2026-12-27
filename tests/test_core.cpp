@@ -76,8 +76,41 @@ int main() {
 
     expect(LayoutDetector::should_switch(L"ghbdtn", L"привет", Translator::Layout::En), "auto_ru_word");
     expect(LayoutDetector::should_switch(L"zhksr", L"ярлык", Translator::Layout::En), "auto_ru_yarlyk");
+    expect(LayoutDetector::should_switch_early(L"zhksr", L"ярлык", Translator::Layout::En), "early_ru_yarlyk");
     expect(LayoutDetector::should_switch(L"zhksrb", L"ярлыки", Translator::Layout::En), "auto_ru_yarlyki");
     expect(LayoutDetector::should_switch(L"ccskrf", L"ссылка", Translator::Layout::En), "auto_ru_ssylka");
+    expect(LayoutDetector::should_switch(L"yfcnhjqrf", L"настройка", Translator::Layout::En), "auto_ru_nastroyka");
+    expect(LayoutDetector::should_switch(L"htdbpbz", L"ревизия", Translator::Layout::En), "auto_ru_reviziya");
+    expect(LayoutDetector::should_switch(L",hfepth", L"браузер", Translator::Layout::En), "auto_ru_brauzer");
+    expect(LayoutDetector::should_switch(L"to`", L"ещё", Translator::Layout::En), "auto_ru_eshche");
+    expect(LayoutDetector::should_switch_early(L"to`", L"ещё", Translator::Layout::En),
+           "early_ru_eshche");
+    expect(LayoutDetector::should_switch(L"tot", L"еще", Translator::Layout::En),
+           "auto_ru_eshche_no_yo");
+    expect(!LayoutDetector::should_switch(L"here", L"руку", Translator::Layout::En),
+           "rank_keep_common_en_here");
+    expect(!LayoutDetector::should_switch(L"herb", L"руки", Translator::Layout::En),
+           "rank_keep_rare_en_herb");
+    expect(LayoutDetector::should_switch(L";l`im", L"ждёшь", Translator::Layout::En),
+           "auto_ru_zhdyosh");
+    expect(LayoutDetector::should_switch(L"he;m`", L"ружьё", Translator::Layout::En),
+           "auto_ru_ruzhyo");
+    expect(LayoutDetector::should_switch(L"ex`,e", L"учёбу", Translator::Layout::En),
+           "auto_ru_uchyobu");
+    expect(LayoutDetector::should_switch(L"le[t", L"духе", Translator::Layout::En),
+           "sym_known_core_dukhe");
+    expect(!LayoutDetector::should_switch(L"`code`", L"ёсщвуё", Translator::Layout::En),
+           "sym_markdown_code_kept");
+    expect(!LayoutDetector::should_switch(L"`to`", L"ёещё", Translator::Layout::En),
+           "sym_markdown_to_kept");
+    expect(!LayoutDetector::should_switch(L"it>", Translator::convert(L"it>"), Translator::Layout::En),
+           "sym_shifted_upper_kept");
+    expect(!LayoutDetector::should_switch(L"here:", Translator::convert(L"here:"), Translator::Layout::En),
+           "sym_colon_label_kept");
+    expect(!LayoutDetector::should_switch(L"her`", Translator::convert(L"her`"), Translator::Layout::En),
+           "sym_pseudo_yo_kept");
+    expect(!LayoutDetector::should_switch(L"to~", Translator::convert(L"to~"), Translator::Layout::En),
+           "sym_shifted_yo_kept");
     expect(LayoutDetector::should_switch(L"руддщ", L"hello", Translator::Layout::Ru), "auto_en_word");
     expect(!LayoutDetector::should_switch(L"hello", L"руддщ", Translator::Layout::En), "keep_known_en");
     expect(!LayoutDetector::should_switch(L"привет", L"ghbdtn", Translator::Layout::Ru), "keep_known_ru");
@@ -93,7 +126,8 @@ int main() {
     expect(!LayoutDetector::should_switch(L"wwwtest", L"цццеуые", Translator::Layout::En), "exception_www");
     expect(LayoutDetector::should_switch(L"чтугк", L"xneur", Translator::Layout::Ru), "exception_converted_xneur");
     expect(LayoutDetector::is_exception_word(L"httpabc", Translator::Layout::En), "http_is_exception");
-    expect(LayoutDetector::should_switch(L"fqfzjx", L"айаяоч", Translator::Layout::En), "proto_impossible_en");
+    expect(!LayoutDetector::should_switch(L"fqfzjx", L"айаяоч", Translator::Layout::En),
+           "proto_gibberish_kept");
 
     expect_eq(Translator::convert(L"j,yjdb"), L"обнови", "en_j_to_ru_o");
     expect_eq(Translator::convert(L"jib,rf"), L"ошибка", "en_jib_to_oshibka");
@@ -176,6 +210,15 @@ int main() {
     expect(hyphen_tracker.on_key(key_event('N', en)) == TextTracker::Action::DiscardUndo, "hyphen_xn");
     expect(hyphen_tracker.on_key(key_event('J', en)) == TextTracker::Action::AutoConvert,
            "hyphen_xnj_converts_early");
+
+    TextTracker eshche_tracker(auto_config);
+    expect(eshche_tracker.on_key(key_event('T', en)) == TextTracker::Action::DiscardUndo,
+           "eshche_t_waits");
+    expect(eshche_tracker.on_key(key_event('O', en)) == TextTracker::Action::DiscardUndo,
+           "eshche_to_waits");
+    expect(eshche_tracker.on_key(key_event(VK_OEM_3, en)) == TextTracker::Action::AutoConvert,
+           "eshche_backtick_converts_early");
+    expect_eq(eshche_tracker.converted_word(), L"ещё", "eshche_converted_word");
 
     // Single-letter particles still wait for a delimiter instead of switching on
     // the first keystroke.
@@ -623,6 +666,8 @@ int main() {
         expect(RuleEngine::parse_text(L"100 convert exact cs token GHBDTN\n", caps_rule, caps_error), "caps_rule_parse");
         RuleEngine::set_rules(caps_rule);
         expect(LayoutDetector::should_switch(L"GHBDTN", L"ПРИВЕТ", Translator::Layout::En), "caps_rule_override");
+        expect(LayoutDetector::should_switch_early(L"GHBDTN", L"ПРИВЕТ", Translator::Layout::En),
+               "caps_rule_override_early");
         RuleEngine::clear();
     }
 

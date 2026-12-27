@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <fstream>
 #include <iterator>
+#include <utility>
 
 #ifdef _WIN32
 #include <Windows.h>
@@ -17,11 +18,17 @@ void WordIndex::add(std::wstring word) {
 }
 
 void WordIndex::finalize() {
-    if (words_.empty()) {
-        return;
+    if (!words_.empty()) {
+        std::sort(words_.begin(), words_.end());
+        words_.erase(std::unique(words_.begin(), words_.end()), words_.end());
     }
-    std::sort(words_.begin(), words_.end());
-    words_.erase(std::unique(words_.begin(), words_.end()), words_.end());
+    if (!exact_words_.empty()) {
+        std::sort(exact_words_.begin(), exact_words_.end());
+        exact_words_.erase(std::unique(exact_words_.begin(), exact_words_.end()), exact_words_.end());
+    }
+    if (!ranked_words_.empty()) {
+        std::sort(ranked_words_.begin(), ranked_words_.end());
+    }
 }
 
 bool WordIndex::load_utf8_file(const std::wstring& path) {
@@ -59,32 +66,45 @@ bool WordIndex::load_utf8_file(const std::wstring& path) {
 #endif
 
     std::string current;
+    int frequency_rank = 0;
     const auto flush = [&]() {
         if (current.empty()) {
             return;
         }
         const std::wstring wide = utf8_to_wide(current);
         std::wstring core;
+        std::wstring exact;
         core.reserve(wide.size());
+        exact.reserve(wide.size());
         for (wchar_t ch : wide) {
             if (ch >= L'A' && ch <= L'Z') {
                 ch = static_cast<wchar_t>(ch - L'A' + L'a');
             } else if (ch >= L'А' && ch <= L'Я') {
                 ch = static_cast<wchar_t>(ch - L'А' + L'а');
-            } else if (ch == L'Ё' || ch == L'ё') {
-                ch = L'е';
+            } else if (ch == L'Ё') {
+                ch = L'ё';
             }
-            const bool letter = (ch >= L'a' && ch <= L'z') || (ch >= L'а' && ch <= L'я');
-            if (letter) {
-                core.push_back(ch);
+            const bool latin = (ch >= L'a' && ch <= L'z');
+            const bool cyrillic = (ch >= L'а' && ch <= L'я') || ch == L'ё';
+            if (!latin && !cyrillic) {
+                continue;
+            }
+            exact.push_back(ch);
+            // Frequency lists carry lots of noise made of one/two letters
+            // ("lf", "vs", "ab", ...). Those junk entries make short Latin
+            // strings look like known words and block conversions. Real short
+            // words live in the curated short lists, so ignore them here.
+            const wchar_t folded = (ch == L'ё') ? L'е' : ch;
+            if (latin || (folded >= L'а' && folded <= L'я')) {
+                core.push_back(folded);
             }
         }
-        // Frequency lists carry lots of noise made of one/two letters
-        // ("lf", "vs", "ab", ...). Those junk entries make short Latin
-        // strings look like known words and block conversions. Real short
-        // words live in the curated short lists, so ignore them here.
         if (core.size() >= 3) {
+            ranked_words_.emplace_back(core, ++frequency_rank);
             add(std::move(core));
+            if (exact.size() >= 2) {
+                exact_words_.push_back(std::move(exact));
+            }
         }
         current.clear();
     };
@@ -103,6 +123,37 @@ bool WordIndex::load_utf8_file(const std::wstring& path) {
 bool WordIndex::contains(std::wstring_view word) const {
     const std::wstring key(word);
     return std::binary_search(words_.begin(), words_.end(), key);
+}
+
+bool WordIndex::contains_exact(std::wstring_view word) const {
+    std::wstring key;
+    key.reserve(word.size());
+    for (wchar_t ch : word) {
+        if (ch >= L'A' && ch <= L'Z') {
+            ch = static_cast<wchar_t>(ch - L'A' + L'a');
+        } else if (ch >= L'А' && ch <= L'Я') {
+            ch = static_cast<wchar_t>(ch - L'А' + L'а');
+        } else if (ch == L'Ё') {
+            ch = L'ё';
+        }
+        if ((ch >= L'a' && ch <= L'z') || (ch >= L'а' && ch <= L'я') || ch == L'ё') {
+            key.push_back(ch);
+        }
+    }
+    return !key.empty() && std::binary_search(exact_words_.begin(), exact_words_.end(), key);
+}
+
+int WordIndex::rank_of(std::wstring_view word) const {
+    const std::wstring key(word);
+    const auto it = std::lower_bound(
+        ranked_words_.begin(), ranked_words_.end(), key,
+        [](const std::pair<std::wstring, int>& item, const std::wstring& value) {
+            return item.first < value;
+        });
+    if (it == ranked_words_.end() || it->first != key) {
+        return 0;
+    }
+    return it->second;
 }
 
 bool WordIndex::has_prefix(std::wstring_view prefix) const {

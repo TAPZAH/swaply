@@ -21,7 +21,7 @@ Swaply использует только перечисленные ниже о�
 - Проект: [hermitdave/FrequencyWords](https://github.com/hermitdave/FrequencyWords)
 - Лицензия содержимого: [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/)
 - Корпус: [OpenSubtitles 2018](https://opus.nlpl.eu/OpenSubtitles2018.php) (OPUS)
-- Что взято: топ-30 000 буквенных словоформ английского языка и топ-50 000 русского (слова из 2+ букв)
+- Что взято: топ-30 000 английских и топ-50 000 русских словоформ (2+ буквы; русские — только кириллица), плюс небольшой собственный список частых терминов интерфейса и компьютера с словоформами
 - Файлы: `assets/dict/en.txt`, `assets/dict/ru.txt`
 - Производные списки ранних триггеров: `assets/dict/triggers-en.txt`, `assets/dict/triggers-ru.txt` — префиксы, построенные из тех же словарей скриптом `tools/gen_triggers.py` (без внешних данных)
 - Пояснение: `assets/dict/ATTRIBUTION.txt`

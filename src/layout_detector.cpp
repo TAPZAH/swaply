@@ -993,11 +993,19 @@ namespace {
 // ; : [ ] { } < > ` ~ . A Latin core that happens to be a valid English word
 // ("to" in "to`", "let" in "le[t") must not hide the symbol signal when the
 // punctuation keys spell a real Russian word ("ещё", "духе").
+// An apostrophe inside a word is normally English punctuation ("don't"), so it
+// is a weaker signal: it only overrides a known English word when the converted
+// text is an exact known Russian word ("r'ib" -> "кэши").
 [[nodiscard]] bool wrong_layout_by_symbols(
     std::wstring_view typed,
     std::wstring_view converted,
     Translator::Layout source) {
-    if (source != Translator::Layout::En || !has_russian_key_symbol(typed)) {
+    if (source != Translator::Layout::En) {
+        return false;
+    }
+    const bool strong_symbol = has_russian_key_symbol(typed);
+    const bool has_apostrophe = typed.find(L'\'') != std::wstring_view::npos;
+    if (!strong_symbol && !has_apostrophe) {
         return false;
     }
     const std::wstring typed_core = letter_core(typed);
@@ -1005,8 +1013,14 @@ namespace {
     if (typed_core.empty() || converted_core == typed_core) {
         return false;
     }
-    if (!is_known(typed_core, Translator::Layout::En)) {
-        return true;
+    const bool typed_known = is_known(typed_core, Translator::Layout::En);
+    if (strong_symbol) {
+        if (!typed_known) {
+            return true;
+        }
+    } else if (!typed_known) {
+        // Let the normal detector handle unknown Latin cores.
+        return false;
     }
     if (has_displaced_upper_cyrillic(converted)) {
         return false;
@@ -1019,6 +1033,9 @@ namespace {
         if (!index_for(Translator::Layout::Ru).contains_exact(converted)) {
             return false;
         }
+    }
+    if (!strong_symbol) {
+        return is_known(converted_core, Translator::Layout::Ru);
     }
     return is_known(converted_core, Translator::Layout::Ru) ||
            looks_like_inflected_word(converted_core, Translator::Layout::Ru) ||

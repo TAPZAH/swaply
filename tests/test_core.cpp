@@ -111,6 +111,23 @@ int main() {
            "sym_pseudo_yo_kept");
     expect(!LayoutDetector::should_switch(L"to~", Translator::convert(L"to~"), Translator::Layout::En),
            "sym_shifted_yo_kept");
+    expect(LayoutDetector::should_switch(L"r'ib", L"кэши", Translator::Layout::En),
+           "auto_ru_keshi");
+    expect(LayoutDetector::should_switch_early(L"r'ib", L"кэши", Translator::Layout::En),
+           "early_ru_keshi");
+    expect(!LayoutDetector::should_switch(L"кэши", Translator::convert(L"кэши"), Translator::Layout::Ru),
+           "keep_ru_keshi");
+    expect(!LayoutDetector::should_switch_early(L"кэши", Translator::convert(L"кэши"), Translator::Layout::Ru),
+           "keep_ru_keshi_early");
+    expect(!LayoutDetector::should_switch(L"кэша", Translator::convert(L"кэша"), Translator::Layout::Ru),
+           "keep_ru_kesha");
+    expect(!LayoutDetector::should_switch(L"кэширование", Translator::convert(L"кэширование"),
+                                          Translator::Layout::Ru),
+           "keep_ru_keshirovanie");
+    expect(!LayoutDetector::should_switch(L"don't", Translator::convert(L"don't"), Translator::Layout::En),
+           "sym_apostrophe_dont_kept");
+    expect(!LayoutDetector::should_switch(L"it's", Translator::convert(L"it's"), Translator::Layout::En),
+           "sym_apostrophe_its_kept");
     expect(LayoutDetector::should_switch(L"руддщ", L"hello", Translator::Layout::Ru), "auto_en_word");
     expect(!LayoutDetector::should_switch(L"hello", L"руддщ", Translator::Layout::En), "keep_known_en");
     expect(!LayoutDetector::should_switch(L"привет", L"ghbdtn", Translator::Layout::Ru), "keep_known_ru");
